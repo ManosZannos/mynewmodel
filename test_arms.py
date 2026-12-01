@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""test_arms.py — tests των εφεδρικών σκελών (stageE_arms.py, phase3_pool.py, phase3_sdf.py, phase3_sdf_habit.py) σε συνθετικά δεδομένα.
+"""test_arms.py — tests των σκελών σύγκρισης (stageE_arms.py, phase3_pool.py, phase3_sdf.py, phase3_sdf_habit.py) σε συνθετικά δεδομένα.
 Τα tests με «torch» ή «shapely» στο όνομα θέλουν την αντίστοιχη βιβλιοθήκη· τα υπόλοιπα τρέχουν και χωρίς."""
 import shutil, sys, tempfile, traceback
 from pathlib import Path

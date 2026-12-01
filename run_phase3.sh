@@ -11,11 +11,11 @@
 #   bash run_phase3.sh score            ετυμηγορίες
 #   C=land bash run_phase3.sh train_shuffle   σκέλος ελέγχου για κανάλια που ΠΕΡΑΣΑΝ: εκπαίδευση με ανακατεμένο context, seeds 0–5
 #
-# ΕΦΕΔΡΙΚΑ σκέλη, μόνο αν το πολικό πεδίο δεν περάσει τις πύλες (docs/phase3_handoff.md §6δ):
+# Σκέλη σύγκρισης, pooling γειτόνων και patch SDF (docs/phase3_handoff.md §6δ):
 #   bash run_phase3.sh arms_data        στάδιο Ε: γείτονες και raster SDF, CPU, στον server προεπεξεργασίας
 #   bash run_phase3.sh arms             pooling γειτόνων και patch SDF, seeds 0–5
-#   bash run_phase3.sh arms_shuffle     έλεγχος μηχανισμού στα εφεδρικά
-#   bash run_phase3.sh arms_score       ετυμηγορίες των εφεδρικών
+#   bash run_phase3.sh arms_shuffle     έλεγχος μηχανισμού στα σκέλη σύγκρισης
+#   bash run_phase3.sh arms_score       ετυμηγορίες των σκελών σύγκρισης
 #
 # Μία GPU: όλα τρέχουν σε σειρά. Μόνο validation· τα test sets δεν αγγίζονται από αυτό το script.
 # Ο φάκελος εξόδου έχει το όνομα του μηχανήματος (RUN), γιατί συγκρίνουμε μόνο runs του ίδιου μηχανήματος.
@@ -57,7 +57,7 @@ channels)
     done; done; } 2>&1 | tee reports/phase3_channels_$RUN.log ;;
 shuffle)
   { for m in $OUT/m_*_vessel_val_s?.pt; do
-      case $m in *m_pool_*|*m_sdf_*) continue ;; esac          # τα εφεδρικά έχουν το δικό τους βήμα
+      case $m in *m_pool_*|*m_sdf_*) continue ;; esac          # τα σκέλη σύγκρισης έχουν το δικό τους βήμα
       for k in all scene; do
         python phase3.py --train_build $S03 --load_model $m --shuffle_context $k --out_dir $OUT
       done

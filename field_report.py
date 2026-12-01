@@ -11,7 +11,7 @@ field_report.py — πόσο σφάλμα «βλέπει» κάθε κανάλι
 Κανάλια: land (ξηρά σε κάποιον τομέα), land_ahead (στους 3 τομείς μπροστά), vessels, habit (υπάρχει ιστορικό).
 
     python field_report.py dataset/socal_2025-03_b19c45d7
-    python field_report.py dataset/socal_2025-03_b19c45d7 --load_model reports/phase3_dgx/<m0 tag>.pt
+    python field_report.py dataset/socal_2025-03_b19c45d7 --load_model reports/phase3_rtx/<m0 tag>.pt
 """
 import argparse
 import sys

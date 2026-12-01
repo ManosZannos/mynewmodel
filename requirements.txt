@@ -1,5 +1,4 @@
-# CPA-GRN — Requirements
-# Vessel Trajectory Prediction with CPA-Aware Graph Recurrent Network
+# Vessel trajectory prediction (NOAA AIS) — requirements
 #
 # Επαληθευμένο περιβάλλον (ίδιο σε RTX και DGX, 11/2026):
 #   Python 3.10.20 · conda env «trajpred»
@@ -25,7 +24,7 @@ pyogrio==0.13.0
 scipy==1.15.3
 osmium==4.3.2            # pyosmium
 
-# ── Visualization (v5_visual.py, v5c_visual.py, plot_trajectories.py) ─────────
+# ── Visualization (v5_visual.py, v5c_visual.py) ─────────
 matplotlib==3.10.9
 
 # ── Προαιρετικό ───────────────────────────────────────────────────────────────
