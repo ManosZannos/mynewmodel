@@ -44,6 +44,10 @@ EPOCH = pd.Timestamp(0, tz="UTC")   # ανεξάρτητο από την ανά�
 REGIONS = {
     "socal":   {"name": "socal",   "lat_min": 30.0, "lat_max": 35.0, "lon_min": -120.0, "lon_max": -115.0},
     "houston": {"name": "houston", "lat_min": 26.5, "lat_max": 31.5, "lon_min": -97.0,  "lon_max": -92.0},
+    # Phase 4 candidates for unseen test regions, chosen by land coverage (handoff §1, 2026-12-01)
+    "sf":      {"name": "sf",      "lat_min": 35.5, "lat_max": 40.5, "lon_min": -125.0, "lon_max": -120.0},
+    "nynj":    {"name": "nynj",    "lat_min": 38.5, "lat_max": 43.5, "lon_min": -76.0,  "lon_max": -71.0},
+    "miss":    {"name": "miss",    "lat_min": 27.5, "lat_max": 32.5, "lon_min": -92.0,  "lon_max": -87.0},
 }
 
 DEFAULT_CONFIG = {

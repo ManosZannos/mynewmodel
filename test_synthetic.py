@@ -1044,6 +1044,19 @@ def test_v8_spikes_chain_and_swap():
     assert (out["only_ours"], out["only_v8"], out["only_ours_with_adjacent_only_v8"]) == (2, 2, 1), out
 
 
+def test_phase4_regions_keep_existing_build_hashes():
+    # Phase 4: new candidate boxes; the config hash (= build directory) of the existing builds must not change
+    p = pipeline()
+    hashes = {}
+    for r in ("socal", "houston", "sf", "nynj", "miss"):
+        cfg = p.load_config()
+        cfg["region"] = p.REGIONS[r]
+        hashes[r] = p.config_hash(cfg)
+    assert (hashes["socal"], hashes["houston"]) == ("b19c45d7", "7bfeb419"), hashes
+    assert len(set(hashes.values())) == 5, hashes
+    assert p.REGIONS["miss"]["lon_min"] == p.REGIONS["houston"]["lon_max"]   # adjacent, not overlapping (declared)
+
+
 # ---------------------------------------------------------------------------
 # Έλεγχος της ίδιας της γεννήτριας (δεν χρειάζεται pipeline)
 # ---------------------------------------------------------------------------
