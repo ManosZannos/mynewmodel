@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Synthetic tests for phase5_ceiling.py (spec §12.11). Tests with 'torch' in the name need torch (server only)."""
+"""Synthetic tests for phase5_ceiling.py and stageF_memory.py (spec §12.11–12.13). Tests with 'torch' in the name need torch (server only)."""
 from __future__ import annotations
 import json, shutil, sys, tempfile, traceback
 from pathlib import Path
@@ -8,6 +8,7 @@ import pandas as pd
 import loader as LD
 import phase5_ceiling as C
 import stageD_field as D
+import stageF_memory as F
 from test_loader import _track
 from test_stageD import _build, _bend
 
@@ -171,6 +172,66 @@ def test_end_to_end_without_models():
         assert (v4["n_nb"] > 0).all() and v4["fde_knn_mean"].mean() < v4["fde_cv"].mean()
         assert r["criteria"] is None, "χωρίς τελικό μοντέλο δεν κρίνεται η πύλη"
         assert json.loads((d / "out" / f"{r['tag']}.json").read_text(encoding="utf-8"))["version"] == C.VERSION
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def _stageF(d, later=pd.Timedelta(days=2), argv=()):
+    """Lane build where val vessel 4 sails the lane `later` after the train vessels; stage F on it."""
+    tracks = [_bend(m, 32.999 + 0.0002 * m) for m in (1, 2, 3)] + [_bend(4, 32.9995), _track(5, 60, lat0=34.0)]
+    tracks[3]["t"] = tracks[3]["t"] + later
+    _build(d, tracks)
+    D.main([str(d), "--skip_land"])
+    meta = F.main([str(d), *argv])
+    return meta, np.load(d / "stageF" / "index.npz"), np.load(d / "stageF" / "bank.npz")
+
+
+def test_stageF_index_matches_ceiling():
+    """Every manifest window is a query; the funnels close; the bank is train vessels outside early stopping;
+    neighbours obey the 24 h gap, never the same vessel, and equal phase5_ceiling.neighbours."""
+    d = Path(tempfile.mkdtemp())
+    try:
+        meta, ix, bank = _stageF(d)
+        t = LD._read_tab(d / "stageB" / "targets_vessel.parquet")
+        assert np.array_equal(ix["window_id"], np.sort(t["window_id"].to_numpy()))
+        f = meta["funnel"]
+        assert f["train_windows"] == f["memory"] + f["dropped_early_stop"] and f["memory"] == len(bank["window_id"])
+        assert f["queries"] == f["with_neighbour"] + f["without_neighbour"] == len(ix["window_id"])
+        train = set(t.loc[t["split"] == "train", "mmsi"])
+        assert set(bank["mmsi"]) <= train and (C.BL._hash01(bank["mmsi"]) >= 0.1).all()
+        nb, ok = ix["nb"], ix["nb"] >= 0
+        qm = np.repeat(ix["mmsi"][:, None], nb.shape[1], 1)
+        assert (bank["mmsi"][nb[ok]] != qm[ok]).all()
+        qt = np.repeat(ix["t0"][:, None], nb.shape[1], 1)
+        assert (bank["t_end"][nb[ok]] + 24 * 60 <= qt[ok]).all()
+        v4 = ix["mmsi"] == 4
+        assert ok[v4].any(axis=1).all() and not ok[ix["mmsi"] == 5].any(), "vessel 4 (2 days later) has neighbours"
+        x = LD.load_rows(str(d), C.BL.shore_dir_of(str(d)))
+        w = C.split_windows(str(d), "vessel", "train")
+        m = C.states(x, w[C.BL._hash01(w["mmsi"].to_numpy()) >= 0.1].reset_index(drop=True))
+        wq = C.split_windows(str(d), "vessel", "val")
+        q = C.states(x, wq, m["ref_lat"])
+        qi, mj = C.neighbours(q, m, gap_min=24 * 60)
+        rows = np.searchsorted(ix["window_id"], wq["window_id"].to_numpy())
+        for i in range(len(wq)):
+            assert list(bank["window_id"][nb[rows[i]][ok[rows[i]]]]) == list(m_ids := w.loc[C.BL._hash01(
+                w["mmsi"].to_numpy()) >= 0.1, "window_id"].to_numpy()[mj[qi == i]]), (i, m_ids)
+        assert np.allclose(bank["body"], m["body"], atol=1e-3) and meta["version"] == F.VERSION
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_stageF_same_time_lane_is_excluded_by_gap():
+    """Vessel 4 sails the lane 2 h after the train vessels: no neighbour with the 24 h gap, neighbours with gap 0,
+    all of them ended before its t0."""
+    d = Path(tempfile.mkdtemp())
+    try:
+        meta, ix, _ = _stageF(d, later=pd.Timedelta(hours=2))
+        assert meta["funnel"]["with_neighbour"] == 0
+        F.main([str(d), "--gap_h", "0", "--out_name", "stageF_gap0"])
+        ix0, bank0 = np.load(d / "stageF_gap0" / "index.npz"), np.load(d / "stageF_gap0" / "bank.npz")
+        ok = ix0["nb"] >= 0
+        assert ok[ix0["mmsi"] == 4].any(axis=1).all() and (bank0["t_end"][ix0["nb"][ok]] <= np.repeat(ix0["t0"][:, None], ok.shape[1], 1)[ok]).all()
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
