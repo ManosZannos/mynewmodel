@@ -31,7 +31,7 @@ import baselines as BL
 import loader as LD
 import phase3 as P3
 
-VERSION = "phase5-v0.2"      # v0.2: --shuffle_memory, --gate_off (mechanism checks, evaluation only)
+VERSION = "phase5-v0.3"      # v0.3: --eval_from, --eval_memory_dir (step 4); v0.2: --shuffle_memory, --gate_off (mechanism checks, evaluation only)
 S = P3.RES_SCALE
 
 
@@ -137,6 +137,8 @@ def main(argv=None):
     ap.add_argument("--eval_split", default="val")
     ap.add_argument("--load_model", default=None, help="checkpoint: μόνο αξιολόγηση, αρχιτεκτονική από το αρχείο")
     ap.add_argument("--memory_dir", default="stageF", help="ευρετήριο μνήμης μέσα στο build (stageF_memory.py)")
+    ap.add_argument("--eval_memory_dir", default=None, help="ευρετήριο μνήμης του build αξιολόγησης (προεπιλογή: του checkpoint)")
+    ap.add_argument("--eval_from", default=None, help="μόνο παράθυρα αξιολόγησης με t0 από αυτήν την ημερομηνία (UTC)")
     ap.add_argument("--shuffle_memory", action="store_true", help="έλεγχος μηχανισμού, μόνο με --load_model: κάθε "
                     "παράθυρο παίρνει τους γείτονες (και τα χαρακτηριστικά τους) ενός τυχαίου άλλου παραθύρου")
     ap.add_argument("--gate_off", action="store_true", help="έλεγχος μηχανισμού, μόνο με --load_model: g = 0 (μόνο φυσική)")
@@ -172,7 +174,9 @@ def main(argv=None):
     tag = a.tag or (f"m5_{Path(a.train_build).name}_{Path(eb).name}_{em}_{a.eval_split}_s{seed}"
                     + (f"_h{arch['hidden']}" if arch["hidden"] != 128 else "")
                     + (f"_{arch['memory_dir']}" if arch["memory_dir"] != "stageF" else "")
-                    + ("_shufmem" if a.shuffle_memory else "") + ("_gateoff" if a.gate_off else ""))
+                    + ("_shufmem" if a.shuffle_memory else "") + ("_gateoff" if a.gate_off else "")
+                    + (f"_mem{a.eval_memory_dir}" if a.eval_memory_dir else "")
+                    + (f"_from{pd.Timestamp(a.eval_from):%Y%m%d}" if a.eval_from else ""))
     out = Path(a.out_dir)
     out.mkdir(parents=True, exist_ok=True)
     print(f"[phase5] {tag} | συσκευή: {device}" + (f" ({dev['gpu']})" if dev["gpu"] else " — ΧΩΡΙΣ GPU"))
@@ -180,6 +184,8 @@ def main(argv=None):
     sd_e = BL.shore_dir_of(eb)
     x_ev = LD.load_rows(eb, sd_e)
     ev = LD.load_split(eb, em, a.eval_split, x=x_ev)
+    if a.eval_from:
+        ev = C.subset(ev, C.window_t0(eb, ev["meta"]["window_id"].to_numpy()) >= C.minutes(a.eval_from))
     res = {"tag": tag, "versions": {"phase5": VERSION, "phase3": P3.PHASE3_VERSION, "baselines": BL.BASELINES_VERSION,
                                     "loader": LD.LOADER_VERSION, "phase5_ceiling": C.VERSION,
                                     "python": sys.version.split()[0], "numpy": np.__version__, "pandas": pd.__version__,
@@ -213,12 +219,13 @@ def main(argv=None):
                     "version": VERSION}, res["model_path"])
     print(f"  παράμετροι: {res['n_params']:,}")
 
-    bank = np.load(Path(eb) / arch["memory_dir"] / "bank.npz")
+    mdir = a.eval_memory_dir or arch["memory_dir"]
+    bank = np.load(Path(eb) / mdir / "bank.npz")
     model.set_bank(bank["body"])                                            # memory of the evaluation region
-    res["memory"] = {"build": eb, "dir": arch["memory_dir"], "bank_windows": int(len(bank["window_id"])),
-                     "meta": json.loads((Path(eb) / arch["memory_dir"] / "stageF_meta.json").read_text(encoding="utf-8"))}
+    res["memory"] = {"build": eb, "dir": mdir, "bank_windows": int(len(bank["window_id"])),
+                     "meta": json.loads((Path(eb) / mdir / "stageF_meta.json").read_text(encoding="utf-8"))}
     pv = P3.prepare(ev)
-    pv["c"] = memory_context(eb, ev, pv, arch["memory_dir"])
+    pv["c"] = memory_context(eb, ev, pv, mdir)
     if a.shuffle_memory:                                  # neighbour block of another window, own offset (p0 − CV)
         k5 = 5 * arch["k"]
         pv["c"][:, :k5] = pv["c"][np.random.default_rng(seed).permutation(len(pv["c"])), :k5]

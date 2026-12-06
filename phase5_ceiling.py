@@ -33,7 +33,7 @@ import baselines as BL
 import loader as LD
 import phase3 as P3
 
-VERSION = "phase5-ceiling-v0.3"   # v0.3: --judge (spec §12.13); v0.2: --memory_gap_h (spec §12.12); default output unchanged
+VERSION = "phase5-ceiling-v0.4"   # v0.4: window_t0, minutes, subset, --judge4 (step 4); v0.3: --judge (spec §12.13); v0.2: --memory_gap_h (spec §12.12); default output unchanged
 CFG = {"radius_m": 250.0, "course_deg": 22.5, "speed_ratio": 1.5, "k": 16,          # spec §12.11, fixed
        "min_cover": 0.5, "best_ratio": 0.8, "busy_hab_n": 0.5, "boot": 2000}
 _OFF = 1_000_000
@@ -47,6 +47,32 @@ def split_windows(build, manifest, split):
     t = LD._read_tab(sb / f"targets_{manifest}.parquet")
     t = t[t["split"] == split][["window_id"]]
     return t.merge(w, on="window_id", how="left", validate="one_to_one").sort_values("window_id").reset_index(drop=True)
+
+
+def minutes(when):
+    """ISO date/time (UTC) -> minutes since 1970, the unit of the build's t_start."""
+    return int(pd.Timestamp(when, tz="UTC").value // 60_000_000_000)
+
+
+def window_t0(build, window_ids):
+    """Minute of t0 (last observed minute) of the given windows."""
+    w = LD._read_tab(Path(build) / "stageB" / "windows.parquet")[["window_id", "t_start"]].set_index("window_id")
+    return w.loc[np.asarray(window_ids), "t_start"].to_numpy() + LD.OBS - 1
+
+
+def subset(d, mask):
+    """A loader split restricted to the windows in mask (every per-window array and the meta table)."""
+    mask = np.asarray(mask, bool)
+    n = len(mask)
+    out = {}
+    for k, v in d.items():
+        if isinstance(v, pd.DataFrame):
+            out[k] = v.loc[mask].reset_index(drop=True)
+        elif isinstance(v, np.ndarray) and len(v) == n:
+            out[k] = v[mask]
+        else:
+            out[k] = v
+    return out
 
 
 def states(x, w, ref_lat=None):
@@ -287,6 +313,68 @@ def judge(pattern, ref_dirs, max_easy_m=5.0):
     return out
 
 
+def _paired(a, b):
+    """a, b: {seed: mean FDE}; difference per common seed, mean, SE, z."""
+    seeds = sorted(set(a) & set(b))
+    d = np.array([a[s] - b[s] for s in seeds])
+    se = float(np.std(d, ddof=1) / np.sqrt(len(d))) if len(d) > 1 else float("nan")
+    return {"seeds": seeds, "diffs": [round(float(x), 2) for x in d], "mean": round(float(d.mean()), 2) if len(d) else None,
+            "se": round(se, 3), "z": round(float(d.mean() / se), 1) if se > 0 else None}
+
+
+def judge4(mem_glob, ft_glob, ref_regional, ref_socal, n_crit=7.0):
+    """Spec §12.14: per region and N days of target data, phase5.py with an N-day memory (memory), the SoCal M0
+    fine-tuned on the same days (finetune) and an M0 trained on them from scratch (scratch); headline windows from
+    the cutoff on, paired seed with seed. References on the same windows: M0 of the region (all days), SoCal M0 and
+    SoCal final. Criterion: at N = n_crit, memory - finetune z < -3 in >= 2 regions."""
+    runs = {}
+    for f in sorted(glob.glob(mem_glob)):
+        r = json.loads(Path(f).read_text(encoding="utf-8"))
+        if r["args"].get("shuffle_memory") or r["args"].get("gate_off") or not r["args"].get("eval_from"):
+            continue
+        n = r["memory"]["meta"]["config"].get("memory_days")
+        runs.setdefault(Path(r["eval"]["build"]).name, []).append(
+            ("memory", "all" if n is None else f"{n:g}", int(r["args"]["seed"]), Path(f).with_name(r["tag"] + "_windows.parquet")))
+    for f in sorted(glob.glob(ft_glob)):
+        r = json.loads(Path(f).read_text(encoding="utf-8"))
+        runs.setdefault(Path(r["eval"]["build"]).name, []).append(
+            (r["mode"], f"{r['args']['days']:g}", int(r["args"]["seed"]), Path(f).with_name(r["tag"] + "_windows.parquet")))
+    out = {"regions": {}}
+    for reg, rs in sorted(runs.items()):
+        ids, fde = None, {}
+        for kind, n, seed, path in rs:
+            w = pd.read_parquet(path)
+            w = w[w["headline"] == 1].sort_values("window_id")
+            if ids is None:
+                ids = w["window_id"].to_numpy()
+            elif not np.array_equal(ids, w["window_id"].to_numpy()):
+                raise AssertionError(f"{reg}: {path.name} αξιολογήθηκε σε άλλα παράθυρα")
+            fde.setdefault(n, {}).setdefault(kind, {})[seed] = float(w["fde"].mean())
+        curve = {}
+        for n, kinds in sorted(fde.items(), key=lambda t: (t[0] == "all", float(t[0]) if t[0] != "all" else 0)):
+            c = {k: round(float(np.mean(list(v.values()))), 2) for k, v in kinds.items()}
+            if "memory" in kinds and "finetune" in kinds:
+                c["mem_vs_ft"] = _paired(kinds["memory"], kinds["finetune"])
+            if "memory" in kinds and "scratch" in kinds:
+                c["mem_vs_scratch"] = _paired(kinds["memory"], kinds["scratch"])
+            curve[n] = c
+        ref = {}
+        for name, d, col in (("m0_region_all_days", ref_regional, "fde_m0_s"), ("m0_socal", ref_socal, "fde_m0_s"),
+                             ("final_socal", ref_socal, "fde_final")):
+            pth = Path(d) / f"ceiling_{reg}_vessel_val_gap24h.parquet"
+            if pth.exists():
+                t = pd.read_parquet(pth).set_index("window_id").loc[ids]
+                cols = [c for c in t.columns if c.startswith(col)]
+                ref[name] = round(float(t[cols].to_numpy().mean()), 2) if cols else None
+        out["regions"][reg] = {"n": int(len(ids)), "curve": curve, "ref": ref}
+    key = f"{n_crit:g}"
+    out["c_n7"] = sum(1 for r in out["regions"].values()
+                      if (r["curve"].get(key, {}).get("mem_vs_ft") or {}).get("z") is not None
+                      and r["curve"][key]["mem_vs_ft"]["z"] < -3)
+    out["pass"] = out["c_n7"] >= 2
+    return out
+
+
 # ---------------------------------------------------------------------------
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -302,9 +390,24 @@ def main(argv=None):
     ap.add_argument("--out_dir", default="reports/phase5")
     ap.add_argument("--gate", default=None, help="glob των JSON των τεσσάρων περιοχών: μόνο ετυμηγορία")
     ap.add_argument("--judge", default=None, help="glob των JSON του phase5.py: κριτήρια του §12.13")
+    ap.add_argument("--judge4", default=None, help="glob των JSON του phase5.py με --eval_from: κρίση του §12.14")
+    ap.add_argument("--ft", default="reports/phase5_ft/*.json", help="με --judge4: JSON του phase5_finetune.py")
     ap.add_argument("--ref_dirs", default="reports/phase5_regional,reports/phase5",
                     help="φάκελοι με τα ceiling_<build>_vessel_val_gap24h.parquet (M0 της περιοχής), κατά προτεραιότητα")
     a = ap.parse_args(argv)
+    if a.judge4:
+        reg_dir, soc_dir = a.ref_dirs.split(",")
+        j = judge4(a.judge4, a.ft, reg_dir, soc_dir)
+        for reg, r in j["regions"].items():
+            print(f"  {reg} (n={r['n']:,}) | αναφορές: {r['ref']}")
+            for n, c in r["curve"].items():
+                print(f"    N={n:<4} " + " | ".join(f"{k} {v}" for k, v in c.items() if not isinstance(v, dict))
+                      + "".join(f" | {k} {v['mean']:+} ± {v['se']} (z {v['z']})" for k, v in c.items() if isinstance(v, dict)))
+        print(f"[phase5] §12.14: μνήμη − fine-tuning στις 7 μέρες, z < −3 σε {j['c_n7']} περιοχές → "
+              f"{'ΠΕΡΝΑ' if j['pass'] else 'ΔΕΝ ΠΕΡΝΑ'}")
+        Path(a.out_dir).mkdir(parents=True, exist_ok=True)
+        (Path(a.out_dir) / "judge_step4.json").write_text(json.dumps(j, indent=2, ensure_ascii=False), encoding="utf-8")
+        return j
     if a.judge:
         j = judge(a.judge, a.ref_dirs.split(","))
         for reg, r in j["regions"].items():

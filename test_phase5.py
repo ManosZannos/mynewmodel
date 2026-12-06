@@ -427,6 +427,159 @@ def test_judge_step3_criteria():
         shutil.rmtree(d, ignore_errors=True)
 
 
+
+def _days_build(d):
+    """Train vessels 1, 2, 3 sail the lane on 1, 2 and 3 March; early-stopping vessel 8 on 3 March; val vessel 9
+    on 5 March, val vessel 10 alone on 1 March. Stage D on it."""
+    tracks = [_bend(m, 32.999 + 0.0002 * m) for m in (1, 2, 3)] + [_bend(8, 32.9993), _bend(9, 32.9995),
+                                                                    _track(10, 60, lat0=34.0)]
+    for i, days in ((1, 1), (2, 2), (3, 2), (4, 4)):
+        tracks[i]["t"] = tracks[i]["t"] + pd.Timedelta(days=days)
+    _build(d, tracks, n_train=8)
+    D.main([str(d), "--skip_land"])
+
+
+def test_window_t0_and_subset():
+    """window_t0: minutes since 1970 of the last observed minute; subset keeps every per-window array aligned."""
+    d = Path(tempfile.mkdtemp())
+    try:
+        _days_build(d)
+        ev = LD.load_split(str(d), "vessel", "val")
+        t0 = C.window_t0(str(d), ev["meta"]["window_id"].to_numpy())
+        w = LD._read_tab(d / "stageB" / "windows.parquet").set_index("window_id")
+        assert (t0 == w.loc[ev["meta"]["window_id"], "t_start"].to_numpy() + LD.OBS - 1).all()
+        m = t0 >= C.minutes("2025-03-04")
+        sub = C.subset(ev, m)
+        assert set(sub["meta"]["mmsi"]) == {9} and len(sub["obs"]) == len(sub["fut"]) == len(sub["meta"]) == m.sum()
+        assert np.array_equal(sub["fut"], ev["fut"][m])
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_stageF_memory_days_before_cutoff():
+    """--cutoff/--memory_days: the memory is the train windows that lie wholly in the N days before the cutoff
+    (vessel 1 on 1 March is out of range for 2 days before 4 March); the funnel closes with the new drop reason.
+    --no_gap drops the time rule (memory of another period)."""
+    d = Path(tempfile.mkdtemp())
+    try:
+        _days_build(d)
+        meta = F.main([str(d), "--cutoff", "2025-03-04", "--memory_days", "2", "--out_name", "stageF_n2"])
+        bank = np.load(d / "stageF_n2" / "bank.npz")
+        f = meta["funnel"]
+        assert set(bank["mmsi"]) == {2, 3} and f["dropped_out_of_range"] > 0
+        assert f["train_windows"] == f["memory"] + f["dropped_early_stop"] + f["dropped_out_of_range"]
+        assert (bank["t_end"] < C.minutes("2025-03-04")).all() and meta["config"]["memory_days"] == 2
+        F.main([str(d), "--no_gap", "--out_name", "stageF_nogap"])
+        ix = np.load(d / "stageF_nogap" / "index.npz")
+        assert (ix["nb"][ix["mmsi"] == 10] < 0).all() and (ix["nb"][ix["mmsi"] == 9] >= 0).any()
+        for argv in (["--cutoff", "2025-03-04"], ["--memory_days", "2"]):
+            try:
+                F.main([str(d), *argv])
+            except SystemExit as e:
+                assert "--cutoff" in str(e)
+            else:
+                raise AssertionError(argv)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_torch_eval_from_and_eval_memory_dir():
+    """phase5.py --eval_from keeps only val windows with t0 >= the date; --eval_memory_dir swaps in another memory
+    index of the evaluation build. Both appear in the tag."""
+    import phase5 as P5
+    d = Path(tempfile.mkdtemp())
+    try:
+        _days_build(d)
+        F.main([str(d)])
+        F.main([str(d), "--cutoff", "2025-03-04", "--memory_days", "2", "--out_name", "stageF_n2"])
+        r = P5.main(["--train_build", str(d), "--hidden", "16", "--epochs", "1", "--out_dir", str(d / "out")])
+        r2 = P5.main(["--train_build", str(d), "--load_model", r["model_path"], "--eval_from", "2025-03-04",
+                      "--eval_memory_dir", "stageF_n2", "--out_dir", str(d / "out")])
+        w = pd.read_parquet(d / "out" / f"{r2['tag']}_windows.parquet")
+        assert set(w["mmsi"]) == {9} and "_memstageF_n2" in r2["tag"] and "_from20250304" in r2["tag"]
+        assert r2["memory"]["dir"] == "stageF_n2" and r2["memory"]["bank_windows"] == len(np.load(d / "stageF_n2" / "bank.npz")["mmsi"])
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_torch_finetune_from_checkpoint_and_scratch():
+    """phase5_finetune.py trains a phase3 M0 on the train windows of the N days before the cutoff and evaluates
+    on val windows after it. With lr 0 the fine-tuned model is exactly the initial checkpoint and the model from
+    scratch is exactly the CV (zero-initialised head): per-window errors prove which weights were used."""
+    import torch
+    import phase5_finetune as FT
+    P3 = C.P3
+    d = Path(tempfile.mkdtemp())
+    try:
+        _days_build(d)
+        arch = {"encoder": "tcn", "hidden": 8, "no_cv": False, "no_rotate": False, "channels": [],
+                "shuffle_train": False, "loss": "huber", "field_dir": "stageD", "n_ctx": 0}
+        net = P3.make_net(arch)
+        torch.nn.init.constant_(net.head[-1].bias, 0.3)
+        P3.save_checkpoint(d / "init.pt", net, arch, {"seed": 1})
+        common = ["--build", str(d), "--cutoff", "2025-03-04", "--days", "3", "--lr", "0", "--epochs", "1",
+                  "--out_dir", str(d / "out")]
+        rf = FT.main(common + ["--init", str(d / "init.pt")])
+        rs = FT.main(common)
+        assert rf["train"]["n_train"] + rf["train"]["n_early_stop"] == rs["train"]["n_train"] + rs["train"]["n_early_stop"]
+        assert rf["args"]["seed"] == 1 and rf["tag"].startswith("ft_") and rs["tag"].startswith("sc_")
+        ev = LD.load_split(str(d), "vessel", "val")
+        ev = C.subset(ev, C.window_t0(str(d), ev["meta"]["window_id"].to_numpy()) >= C.minutes("2025-03-04"))
+        p = P3.prepare(ev)
+        fde_init = C.BL.errors(P3.predict(P3.net_fn(net.eval(), "cpu"), p), ev["fut"])[1]
+        wf = pd.read_parquet(d / "out" / f"{rf['tag']}_windows.parquet")
+        ws = pd.read_parquet(d / "out" / f"{rs['tag']}_windows.parquet")
+        assert set(wf["mmsi"]) == {9} and np.allclose(wf["fde"], fde_init, atol=1e-3)
+        assert np.allclose(ws["fde"], C.BL.errors(p["cv"], ev["fut"])[1], atol=1e-3)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+
+def test_judge_step4_curve():
+    """--judge4: per region and N, memory (phase5.py with an N-day memory, eval from the cutoff) against fine-tuning
+    and training from scratch on the same N days, paired seed with seed, headline windows only; references on the
+    same windows. Criterion at N = 7: memory - fine-tuning z < -3 in >= 2 of the regions."""
+    d = Path(tempfile.mkdtemp())
+    try:
+        rng = np.random.default_rng(1)
+        for sub in ("m", "ft", "reg", "soc"):
+            (d / sub).mkdir()
+        ids = np.arange(50)
+        for reg, gain in (("B", 40.0), ("C", 40.0), ("D", -40.0)):
+            ref = pd.DataFrame({"window_id": np.arange(80), "mmsi": np.arange(80) % 10,
+                                **{f"fde_m0_s{k}": 300.0 + k for k in range(3)}})
+            ref.to_parquet(d / "reg" / f"ceiling_{reg}_vessel_val_gap24h.parquet", index=False)
+            ref.assign(fde_final=250.0).to_parquet(d / "soc" / f"ceiling_{reg}_vessel_val_gap24h.parquet", index=False)
+            for n in (1, 7, None):
+                for k in range(3):
+                    base = 200.0 + (0 if n is None else 10 * (7 - n)) + rng.normal(0, 1)
+                    tag = f"m5_A_{reg}_n{n}_s{k}"
+                    pd.DataFrame({"window_id": np.r_[ids, 99], "mmsi": np.r_[ids % 10, 0], "headline": np.r_[[1] * 50, 0],
+                                  "fde": np.r_[[base] * 50, 0.0]}).to_parquet(d / "m" / f"{tag}_windows.parquet", index=False)
+                    (d / "m" / f"{tag}.json").write_text(json.dumps({"tag": tag, "eval": {"build": f"dataset/{reg}"},
+                        "args": {"train_build": "dataset/A", "seed": k, "eval_from": "2025-03-25",
+                                 "shuffle_memory": False, "gate_off": False},
+                        "memory": {"meta": {"config": {"memory_days": n}}}}), encoding="utf-8")
+                    if n is None:
+                        continue
+                    for mode, extra in (("finetune", gain), ("scratch", 100.0)):
+                        t2 = f"{mode}_{reg}_n{n}_s{k}"
+                        pd.DataFrame({"window_id": ids, "mmsi": ids % 10, "headline": 1,
+                                      "fde": base + extra + rng.normal(0, 1)}).to_parquet(d / "ft" / f"{t2}_windows.parquet", index=False)
+                        (d / "ft" / f"{t2}.json").write_text(json.dumps({"tag": t2, "mode": mode,
+                            "eval": {"build": f"dataset/{reg}"}, "args": {"days": n, "seed": k}}), encoding="utf-8")
+        r = C.judge4(str(d / "m" / "m5_*.json"), str(d / "ft" / "*.json"), str(d / "reg"), str(d / "soc"))
+        b = r["regions"]["B"]
+        assert set(b["curve"]) == {"1", "7", "all"} and b["n"] == 50
+        assert b["curve"]["7"]["memory"] < b["curve"]["7"]["finetune"] < b["curve"]["7"]["scratch"]
+        assert b["curve"]["7"]["mem_vs_ft"]["z"] < -3 and r["regions"]["D"]["curve"]["7"]["mem_vs_ft"]["z"] > 3
+        assert np.isclose(b["ref"]["m0_region_all_days"], 301.0) and np.isclose(b["ref"]["final_socal"], 250.0)
+        assert "finetune" not in b["curve"]["all"] and r["c_n7"] == 2 and r["pass"]
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 if __name__ == "__main__":
     k = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else ""
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f) and k in n]
