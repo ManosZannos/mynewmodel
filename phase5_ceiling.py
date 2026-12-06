@@ -33,7 +33,7 @@ import baselines as BL
 import loader as LD
 import phase3 as P3
 
-VERSION = "phase5-ceiling-v0.2"   # v0.2: --memory_gap_h (spec §12.12); default output unchanged
+VERSION = "phase5-ceiling-v0.3"   # v0.3: --judge (spec §12.13); v0.2: --memory_gap_h (spec §12.12); default output unchanged
 CFG = {"radius_m": 250.0, "course_deg": 22.5, "speed_ratio": 1.5, "k": 16,          # spec §12.11, fixed
        "min_cover": 0.5, "best_ratio": 0.8, "busy_hab_n": 0.5, "boot": 2000}
 _OFF = 1_000_000
@@ -238,6 +238,55 @@ def gate(crit):
     return {"regions_ok": int(sum(ok)), "of": len(ok), "pass": sum(ok) >= 3}
 
 
+def judge(pattern, ref_dirs, max_easy_m=5.0):
+    """Spec §12.13 criteria from phase5.py results (JSON + per-window files; shuffled / gate-off runs ignored) and
+    the gap-24 h reference files of each region (fde_cv, fde_knn_mean, fde_m0_s<seed>: the M0 of that region).
+    Headline windows; model seed s paired with M0 seed s. Criterion 1 counts only regions other than the training one."""
+    runs = {}
+    for f in sorted(glob.glob(pattern)):
+        r = json.loads(Path(f).read_text(encoding="utf-8"))
+        if r["args"].get("shuffle_memory") or r["args"].get("gate_off"):
+            continue
+        reg = Path(r["eval"]["build"]).name
+        runs.setdefault(reg, {"in_domain": reg == Path(r["args"]["train_build"]).name, "files": {}})
+        runs[reg]["files"][int(r["args"]["seed"])] = Path(f).with_name(r["tag"] + "_windows.parquet")
+    out = {"regions": {}}
+    for reg, v in sorted(runs.items()):
+        refs = [Path(d) / f"ceiling_{reg}_vessel_val_gap24h.parquet" for d in ref_dirs]
+        ref = pd.read_parquet(next(p for p in refs if p.exists()))
+        seeds = sorted(s for s in v["files"] if f"fde_m0_s{s}" in ref)
+        df = ref.copy()
+        for s in seeds:
+            w = pd.read_parquet(v["files"][s])
+            w = w[w["headline"] == 1][["window_id", "fde"]].rename(columns={"fde": f"fde_m5_s{s}"})
+            df = df.merge(w, on="window_id", how="inner", validate="one_to_one")
+        if len(df) != len(ref):
+            raise AssertionError(f"{reg}: {len(ref) - len(df)} παράθυρα αναφοράς χωρίς πρόβλεψη του μοντέλου")
+        m5 = df[[f"fde_m5_s{s}" for s in seeds]].to_numpy()
+        m0 = df[[f"fde_m0_s{s}" for s in seeds]].to_numpy()
+        d = m5.mean(0) - m0.mean(0)
+        se = float(np.std(d, ddof=1) / np.sqrt(len(d))) if len(d) > 1 else float("nan")
+        ci = boot_ci((m5 - m0).mean(1), df["mmsi"].to_numpy())
+        easy = (df["tier_cv"].astype(str) == "easy").to_numpy()
+        e = float(m5[easy].mean() - df.loc[easy, "fde_cv"].mean())
+        r = {"in_domain": v["in_domain"], "seeds": seeds, "n": int(len(df)), "fde": round(float(m5.mean()), 2),
+             "m0": round(float(m0.mean()), 2), "knn_mean": round(float(df["fde_knn_mean"].mean()), 2),
+             "vs_m0": {"diffs": [round(float(x), 3) for x in d], "mean": round(float(d.mean()), 2), "se": round(se, 3),
+                       "z": round(float(d.mean() / se), 1) if se > 0 else None, "vessel_boot_ci95": [round(ci[0], 2), round(ci[1], 2)]},
+             "easy_minus_cv": round(e, 2)}
+        r["c1"] = bool(se > 0 and d.mean() / se < -3)
+        r["c2"] = bool(e <= max_easy_m)
+        r["c3"] = bool(m5.mean() < df["fde_knn_mean"].mean() and d.mean() < 0)
+        out["regions"][reg] = r
+    tr = [r for r in out["regions"].values() if not r["in_domain"]]
+    out["c1_transfer_pass"] = sum(r["c1"] for r in tr)
+    out["c1"] = out["c1_transfer_pass"] >= 2
+    out["c2"] = all(r["c2"] for r in out["regions"].values())
+    out["c3"] = all(r["c3"] for r in out["regions"].values())
+    out["pass"] = out["c1"] and out["c2"] and out["c3"]
+    return out
+
+
 # ---------------------------------------------------------------------------
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -252,7 +301,22 @@ def main(argv=None):
                     help="μνήμη μόνο από παράθυρα που τελείωσαν ≥ τόσες ώρες πριν από το t0 του query (§12.12)")
     ap.add_argument("--out_dir", default="reports/phase5")
     ap.add_argument("--gate", default=None, help="glob των JSON των τεσσάρων περιοχών: μόνο ετυμηγορία")
+    ap.add_argument("--judge", default=None, help="glob των JSON του phase5.py: κριτήρια του §12.13")
+    ap.add_argument("--ref_dirs", default="reports/phase5_regional,reports/phase5",
+                    help="φάκελοι με τα ceiling_<build>_vessel_val_gap24h.parquet (M0 της περιοχής), κατά προτεραιότητα")
     a = ap.parse_args(argv)
+    if a.judge:
+        j = judge(a.judge, a.ref_dirs.split(","))
+        for reg, r in j["regions"].items():
+            print(f"  {reg:<28}{' (εκπαίδευση)' if r['in_domain'] else ''} n={r['n']:,} | Φ5 {r['fde']} | M0 {r['m0']} | "
+                  f"knn {r['knn_mean']} | Φ5 − M0 {r['vs_m0']['mean']:+.1f} ± {r['vs_m0']['se']:.1f} (z {r['vs_m0']['z']}, "
+                  f"CI ανά πλοίο {r['vs_m0']['vessel_boot_ci95']}) | easy − CV {r['easy_minus_cv']:+.1f} | "
+                  f"κ1 {r['c1']} κ2 {r['c2']} κ3 {r['c3']}")
+        print(f"[phase5] §12.13: κ1 {j['c1_transfer_pass']}/3 → {j['c1']} | κ2 {j['c2']} | κ3 {j['c3']} → "
+              f"{'ΠΕΡΝΑ' if j['pass'] else 'ΔΕΝ ΠΕΡΝΑ'}")
+        Path(a.out_dir).mkdir(parents=True, exist_ok=True)
+        (Path(a.out_dir) / "judge_step3.json").write_text(json.dumps(j, indent=2, ensure_ascii=False), encoding="utf-8")
+        return j
     if a.gate:
         files = sorted(glob.glob(a.gate))
         g = gate([json.loads(Path(f).read_text(encoding="utf-8"))["criteria"] for f in files])

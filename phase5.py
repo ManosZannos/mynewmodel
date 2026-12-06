@@ -31,7 +31,7 @@ import baselines as BL
 import loader as LD
 import phase3 as P3
 
-VERSION = "phase5-v0.1"
+VERSION = "phase5-v0.2"      # v0.2: --shuffle_memory, --gate_off (mechanism checks, evaluation only)
 S = P3.RES_SCALE
 
 
@@ -74,6 +74,7 @@ def make_model(arch, pred=LD.PRED):
             self.att = nn.Linear(H, 1)
             self.gate = nn.Sequential(nn.Linear(2 * H + 2, H), nn.ReLU(), nn.Linear(H, 1))
             self.register_buffer("bank", torch.zeros(0, pred, 2), persistent=False)
+            self.gate_off = False                     # mechanism check: g = 0, the physics branch alone
 
         def set_bank(self, body):
             self.bank = torch.from_numpy(np.asarray(body, np.float32) / S).to(self.att.weight.device)
@@ -107,7 +108,8 @@ def make_model(arch, pred=LD.PRED):
             mean_end = (ends * vf[..., None]).sum(1) / nv
             spread = ((((ends - mean_end[:, None]) ** 2).sum(-1) * vf).sum(1, keepdim=True) / nv).sqrt()
             g = torch.sigmoid(self.gate(torch.cat([h, pooled, vf.sum(1, keepdim=True) / k, spread], 1))).squeeze(1)
-            return phys, mem, g * valid.any(1)
+            g = g * valid.any(1)
+            return phys, mem, torch.zeros_like(g) if self.gate_off else g
 
         def forward(self, x, c):
             phys, mem, g = self.parts(x, c)
@@ -135,6 +137,9 @@ def main(argv=None):
     ap.add_argument("--eval_split", default="val")
     ap.add_argument("--load_model", default=None, help="checkpoint: μόνο αξιολόγηση, αρχιτεκτονική από το αρχείο")
     ap.add_argument("--memory_dir", default="stageF", help="ευρετήριο μνήμης μέσα στο build (stageF_memory.py)")
+    ap.add_argument("--shuffle_memory", action="store_true", help="έλεγχος μηχανισμού, μόνο με --load_model: κάθε "
+                    "παράθυρο παίρνει τους γείτονες (και τα χαρακτηριστικά τους) ενός τυχαίου άλλου παραθύρου")
+    ap.add_argument("--gate_off", action="store_true", help="έλεγχος μηχανισμού, μόνο με --load_model: g = 0 (μόνο φυσική)")
     ap.add_argument("--hidden", type=int, default=128)
     ap.add_argument("--epochs", type=int, default=200)
     ap.add_argument("--patience", type=int, default=8)
@@ -149,6 +154,8 @@ def main(argv=None):
     eb, em = a.eval_build or a.train_build, a.eval_manifest or a.manifest
     if not a.load_model and a.eval_split != "val":
         sys.exit("η εκπαίδευση αξιολογεί μόνο σε val· τα test θέλουν --load_model (χωριστό βήμα)")
+    if (a.shuffle_memory or a.gate_off) and not a.load_model:
+        sys.exit("--shuffle_memory / --gate_off είναι έλεγχοι αξιολόγησης: θέλουν --load_model")
     if not a.load_model and Path(a.train_build).name.startswith("sf_"):
         sys.exit("sf: καθαρό test, καμία εκπαίδευση πάνω του")
     import torch
@@ -164,7 +171,8 @@ def main(argv=None):
         arch, seed = {"hidden": a.hidden, "k": C.CFG["k"], "memory_dir": a.memory_dir}, a.seed
     tag = a.tag or (f"m5_{Path(a.train_build).name}_{Path(eb).name}_{em}_{a.eval_split}_s{seed}"
                     + (f"_h{arch['hidden']}" if arch["hidden"] != 128 else "")
-                    + (f"_{arch['memory_dir']}" if arch["memory_dir"] != "stageF" else ""))
+                    + (f"_{arch['memory_dir']}" if arch["memory_dir"] != "stageF" else "")
+                    + ("_shufmem" if a.shuffle_memory else "") + ("_gateoff" if a.gate_off else ""))
     out = Path(a.out_dir)
     out.mkdir(parents=True, exist_ok=True)
     print(f"[phase5] {tag} | συσκευή: {device}" + (f" ({dev['gpu']})" if dev["gpu"] else " — ΧΩΡΙΣ GPU"))
@@ -211,6 +219,10 @@ def main(argv=None):
                      "meta": json.loads((Path(eb) / arch["memory_dir"] / "stageF_meta.json").read_text(encoding="utf-8"))}
     pv = P3.prepare(ev)
     pv["c"] = memory_context(eb, ev, pv, arch["memory_dir"])
+    if a.shuffle_memory:                                  # neighbour block of another window, own offset (p0 − CV)
+        k5 = 5 * arch["k"]
+        pv["c"][:, :k5] = pv["c"][np.random.default_rng(seed).permutation(len(pv["c"])), :k5]
+    model.gate_off = a.gate_off
     pred = P3.predict(P3.net_fn(model, device), pv)
     g = gates(model, pv, device)
     ade, fde = BL.errors(pred, ev["fut"])

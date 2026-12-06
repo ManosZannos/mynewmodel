@@ -352,6 +352,81 @@ def test_torch_train_then_swap_memory():
         shutil.rmtree(d1, ignore_errors=True); shutil.rmtree(d2, ignore_errors=True)
 
 
+
+def test_torch_shuffle_memory_and_gate_off():
+    """Mechanism checks (evaluation only): --shuffle_memory gives every window the neighbours of another window
+    (same coverage overall, own offset); --gate_off forces g = 0 (the physics branch alone). Both need --load_model."""
+    import phase5 as P5
+    d = Path(tempfile.mkdtemp())
+    try:
+        _train_build(d, pd.Timedelta(days=2))
+        r = P5.main(["--train_build", str(d), "--hidden", "16", "--epochs", "1", "--out_dir", str(d / "out")])
+        base = pd.read_parquet(d / "out" / f"{r['tag']}_windows.parquet")
+        rs = P5.main(["--train_build", str(d), "--load_model", r["model_path"], "--shuffle_memory", "--out_dir", str(d / "out")])
+        sh = pd.read_parquet(d / "out" / f"{rs['tag']}_windows.parquet")
+        assert rs["tag"].endswith("_shufmem") and sorted(sh["n_nb"]) == sorted(base["n_nb"])
+        assert not np.array_equal(sh["n_nb"].to_numpy(), base["n_nb"].to_numpy()) or (base["n_nb"] == base["n_nb"].iloc[0]).all()
+        rg = P5.main(["--train_build", str(d), "--load_model", r["model_path"], "--gate_off", "--out_dir", str(d / "out")])
+        go = pd.read_parquet(d / "out" / f"{rg['tag']}_windows.parquet")
+        assert rg["tag"].endswith("_gateoff") and (go["g"] == 0).all()
+        for flag in ("--shuffle_memory", "--gate_off"):
+            try:
+                P5.main(["--train_build", str(d), flag])
+            except SystemExit as e:
+                assert "--load_model" in str(e)
+            else:
+                raise AssertionError(flag)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def _judge_files(d):
+    """Phase 5 result files for an in-domain region A and transfer regions B, C, D (3 seeds), and their
+    reference files (M0 of the region, CV, knn_mean). The model beats the M0 by 100 m in B and C, not in D."""
+    rng = np.random.default_rng(0)
+    (d / "m").mkdir(); (d / "ref").mkdir()
+    for reg, gain in (("A", 50.0), ("B", 100.0), ("C", 100.0), ("D", -20.0)):
+        n = 400
+        ref = pd.DataFrame({"window_id": np.arange(n), "mmsi": np.arange(n) % 40,
+                            "tier_cv": np.where(np.arange(n) < 100, "easy", "hard"), "fde_cv": 600.0, "fde_knn_mean": 550.0})
+        ref.loc[ref["tier_cv"] == "easy", "fde_cv"] = 60.0
+        for s in range(3):
+            ref[f"fde_m0_s{s}"] = np.where(ref["tier_cv"] == "easy", 60.0, 500.0) + rng.normal(0, 5, n) + s
+        ref.to_parquet(d / "ref" / f"ceiling_{reg}_vessel_val_gap24h.parquet", index=False)
+        for s in range(3):
+            tag = f"m5_A_{reg}_vessel_val_s{s}"
+            fde = ref[f"fde_m0_s{s}"].to_numpy() - gain
+            fde[:100] = 62.0
+            pd.DataFrame({"window_id": np.arange(n + 5), "mmsi": np.arange(n + 5) % 40, "headline": [1] * n + [0] * 5,
+                          "tier_cv": list(ref["tier_cv"]) + ["easy"] * 5, "fde": list(fde) + [0.0] * 5, "g": 0.5,
+                          "n_nb": 3}).to_parquet(d / "m" / f"{tag}_windows.parquet", index=False)
+            (d / "m" / f"{tag}.json").write_text(json.dumps({"tag": tag, "eval": {"build": f"dataset/{reg}"},
+                "args": {"train_build": "dataset/A", "seed": s, "shuffle_memory": False, "gate_off": False}}), encoding="utf-8")
+
+
+def test_judge_step3_criteria():
+    """--judge: §12.13 criteria from the per-window files, paired seed s with seed s, headline windows only;
+    the in-domain region does not count for criterion 1; shuffled / gate-off runs are ignored."""
+    d = Path(tempfile.mkdtemp())
+    try:
+        _judge_files(d)
+        j = json.loads((d / "m" / "m5_A_B_vessel_val_s0.json").read_text(encoding="utf-8"))
+        j["tag"] += "_shufmem"; j["args"]["shuffle_memory"] = True
+        (d / "m" / "m5_A_B_vessel_val_s0_shufmem.json").write_text(json.dumps(j), encoding="utf-8")
+        r = C.judge(str(d / "m" / "m5_*.json"), [str(d / "ref")])
+        assert set(r["regions"]) == {"A", "B", "C", "D"} and r["regions"]["A"]["in_domain"]
+        b = r["regions"]["B"]
+        ref = pd.read_parquet(d / "ref" / "ceiling_B_vessel_val_gap24h.parquet")
+        exp = [pd.read_parquet(d / "m" / f"m5_A_B_vessel_val_s{k}_windows.parquet")["fde"][:400].mean()
+               - ref[f"fde_m0_s{k}"].mean() for k in range(3)]
+        assert b["seeds"] == [0, 1, 2] and np.allclose(b["vs_m0"]["diffs"], exp, atol=0.01)
+        assert np.isclose(b["easy_minus_cv"], 2.0) and b["c2"] and b["c3"] and b["c1"]
+        assert not r["regions"]["D"]["c1"] and not r["regions"]["D"]["c3"]
+        assert r["c1_transfer_pass"] == 2 and r["c1"] and not r["c3"] and r["c2"] and not r["pass"]
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 if __name__ == "__main__":
     k = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else ""
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f) and k in n]
