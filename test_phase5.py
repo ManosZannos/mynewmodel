@@ -66,6 +66,25 @@ def test_neighbours_cross_cell_edges():
     assert list(qi) == [0] and list(mj) == [0]
 
 
+def test_memory_gap_keeps_only_the_past():
+    """--memory_gap_h: a memory window is used only if its future ended >= gap before the query's t0; an
+    overlapping window of another vessel (convoy) is dropped. Without a gap both are used (v0.1 behaviour)."""
+    mem = {"xy": np.zeros((3, 2)), "th": np.zeros(3), "speed": np.full(3, 300.0), "mmsi": np.array([1, 2, 3]),
+           "t_end": np.array([990, 1005, 1000 - 24 * 60])}
+    q = {"xy": np.zeros((1, 2)), "th": np.zeros(1), "speed": np.array([300.0]), "mmsi": np.array([9]),
+         "t0": np.array([1000])}
+    assert set(C.neighbours(q, mem, C.CFG)[1]) == {0, 1, 2}
+    assert set(C.neighbours(q, mem, C.CFG, gap_min=0)[1]) == {0, 2}
+    assert set(C.neighbours(q, mem, C.CFG, gap_min=24 * 60)[1]) == {2}
+
+
+def test_states_times():
+    """t0 = the last observed minute, t_end = the last future minute (loader rows)."""
+    x, w, s = _states([_track(1, 40)])
+    assert (s["t0"] == w["t_start"].to_numpy() + C.LD.OBS - 1).all()
+    assert (s["t_end"] == s["t0"] + C.LD.PRED).all()
+
+
 def test_knn_mean_rotates_and_scales():
     """A memory vessel sailing east at speed v; a query sailing north at 2v in the same place (course limit off):
     knn_mean = the memory future turned to north and twice as long."""
@@ -94,6 +113,19 @@ def test_cluster_bootstrap_ci():
     assert lo < d_vessel.mean() < hi and hi - lo > 4
     lo2, hi2 = C.boot_ci(rng.normal(-5, 1, 1000), np.arange(1000), B=500)
     assert hi2 - lo2 < 0.5
+
+
+def test_knn_vs_model_paired_per_seed():
+    """Per tier: difference knn_mean - model for each seed (mean over the tier's windows), mean, SE, z (spec §12.12)."""
+    df = pd.DataFrame({"tier_cv": ["hard"] * 4 + ["easy"] * 2, "fde_knn_mean": [100.0, 200, 300, 400, 10, 10],
+                       "fde_m0_s0": [200.0, 300, 400, 500, 5, 5], "fde_m0_s1": [150.0, 250, 350, 450, 5, 5],
+                       "fde_m0_s2": [190.0, 270, 380, 480, 5, 5]})
+    r = C.knn_vs(df, "m0")
+    h = r["hard"]
+    assert np.allclose(h["diffs"], [-100.0, -50.0, -80.0]) and np.isclose(h["mean"], -230 / 3)
+    se = np.std([-100.0, -50.0, -80.0], ddof=1) / np.sqrt(3)
+    assert np.isclose(h["se"], se) and np.isclose(h["z"], (-230 / 3) / se)
+    assert np.allclose(r["easy"]["diffs"], [5.0] * 3) and set(r) == {"all", "easy", "hard"}
 
 
 def test_gate_three_of_four():
@@ -163,6 +195,7 @@ def test_torch_checkpoints_per_window():
         assert r["seeds"] == {"m0": [0, 1], "final": [0, 1]} and {"fde_final_s0", "fde_final_s1"} <= set(df.columns)
         assert np.allclose(df["fde_final"], df["fde_cv"], atol=1e-3) and np.allclose(df["fde_m0"], df["fde_cv"], atol=1e-3)
         assert r["criteria"] is not None and set(r["criteria"]) >= {"coverage", "best_hard", "easy_busy"}
+        assert len(r["knn_vs"]["m0"]["all"]["diffs"]) == 2 and set(r["knn_vs"]) == {"m0", "final"}
     finally:
         shutil.rmtree(d, ignore_errors=True)
 

@@ -33,7 +33,7 @@ import baselines as BL
 import loader as LD
 import phase3 as P3
 
-VERSION = "phase5-ceiling-v0.1"
+VERSION = "phase5-ceiling-v0.2"   # v0.2: --memory_gap_h (spec §12.12); default output unchanged
 CFG = {"radius_m": 250.0, "course_deg": 22.5, "speed_ratio": 1.5, "k": 16,          # spec §12.11, fixed
        "min_cover": 0.5, "best_ratio": 0.8, "busy_hab_n": 0.5, "boot": 2000}
 _OFF = 1_000_000
@@ -65,7 +65,8 @@ def states(x, w, ref_lat=None):
     xy = np.stack([np.radians(lon) * LD.R_EARTH * np.cos(np.radians(ref)), np.radians(lat) * LD.R_EARTH], axis=1)
     body = P3.rot(fut.astype(np.float64) - p0[:, None, :], th)
     return {"lat": lat, "lon": lon, "xy": xy, "th": th, "speed": np.linalg.norm(v, axis=1), "p0": p0, "body": body,
-            "fut": fut.astype(np.float64), "cv": cv, "mmsi": w["mmsi"].to_numpy(), "ref_lat": ref}
+            "fut": fut.astype(np.float64), "cv": cv, "mmsi": w["mmsi"].to_numpy(), "ref_lat": ref,
+            "t0": w["t_start"].to_numpy() + LD.OBS - 1, "t_end": w["t_start"].to_numpy() + LD.OBS + LD.PRED - 1}
 
 
 def score(q, m, qi, mj):
@@ -81,9 +82,10 @@ def _keys(ci, cj):
     return ci.astype(np.int64) * _OFF + (cj.astype(np.int64) + _OFF // 2)
 
 
-def neighbours(q, m, cfg=CFG, chunk=20_000):
+def neighbours(q, m, cfg=CFG, gap_min=None, chunk=20_000):
     """(qi, mj): up to k memory windows per query that pass every limit, best score first. Grid of radius-sized
-    cells, 3x3 cells searched per query."""
+    cells, 3x3 cells searched per query. gap_min: only memory windows whose future ended >= gap_min minutes before
+    the query's t0 (spec §12.12)."""
     r = cfg["radius_m"]
     mk = _keys(np.floor(m["xy"][:, 1] / r), np.floor(m["xy"][:, 0] / r))
     order = np.argsort(mk, kind="stable")
@@ -112,6 +114,8 @@ def neighbours(q, m, cfg=CFG, chunk=20_000):
         dc = np.degrees(np.abs((m["th"][mj] - q["th"][qi] + np.pi) % (2 * np.pi) - np.pi))
         ok = ((d <= r) & (dc <= cfg["course_deg"]) & (m["speed"][mj] > 0) & (q["speed"][qi] > 0)
               & (m["mmsi"][mj] != q["mmsi"][qi]))
+        if gap_min is not None:
+            ok &= m["t_end"][mj] + gap_min <= q["t0"][qi]
         qi, mj = qi[ok], mj[ok]
         ok = np.abs(np.log(m["speed"][mj] / q["speed"][qi])) <= np.log(cfg["speed_ratio"]) + 1e-12
         qi, mj = qi[ok], mj[ok]
@@ -214,6 +218,20 @@ def criteria(df):
                        "easy_busy_ci95": [round(lo, 2), round(hi, 2)]}}
 
 
+def knn_vs(df, name):
+    """Per tier: knn_mean - model per seed (means over the tier's windows), their mean, SE and z (spec §12.12)."""
+    cols = sorted(c for c in df if c.startswith(f"fde_{name}_s"))
+    tiers = {"all": np.ones(len(df), bool)}
+    tiers.update({t: (df["tier_cv"].astype(str) == t).to_numpy() for t in sorted(df["tier_cv"].astype(str).unique())})
+    out = {}
+    for t, g in tiers.items():
+        d = np.array([df.loc[g, "fde_knn_mean"].mean() - df.loc[g, c].mean() for c in cols])
+        se = float(np.std(d, ddof=1) / np.sqrt(len(d))) if len(d) > 1 else float("nan")
+        out[t] = {"diffs": [round(float(v), 2) for v in d], "mean": float(d.mean()), "se": se,
+                  "z": float(d.mean() / se) if se > 0 else float("nan")}
+    return out
+
+
 def gate(crit):
     """Step 3 goes ahead only if all three conditions hold in >= 3 of the 4 regions."""
     ok = [all(c[k] for k in ("coverage", "best_hard", "easy_busy")) for c in crit]
@@ -230,6 +248,8 @@ def main(argv=None):
     ap.add_argument("--field_dir", default="stageD", help="πεδίο για το τελικό μοντέλο και το hab_n (μεταφορά: stageD_hab)")
     ap.add_argument("--m0", default=None, help="glob checkpoints του M0")
     ap.add_argument("--final", default=None, help="glob checkpoints του τελικού (ξηρά + συνήθεια)")
+    ap.add_argument("--memory_gap_h", type=float, default=None,
+                    help="μνήμη μόνο από παράθυρα που τελείωσαν ≥ τόσες ώρες πριν από το t0 του query (§12.12)")
     ap.add_argument("--out_dir", default="reports/phase5")
     ap.add_argument("--gate", default=None, help="glob των JSON των τεσσάρων περιοχών: μόνο ετυμηγορία")
     a = ap.parse_args(argv)
@@ -245,7 +265,8 @@ def main(argv=None):
     if Path(a.build).name.startswith("sf_") or (a.memory_build and Path(a.memory_build).name.startswith("sf_")):
         sys.exit("sf: καθαρό test, κανένα μοντέλο ή μνήμη πριν από το βήμα 6 (handoff_new §8)")
     mb = a.memory_build or a.build
-    tag = f"ceiling_{Path(a.build).name}_{a.manifest}_{a.split}" + (f"_mem{Path(mb).name}" if mb != a.build else "")
+    tag = (f"ceiling_{Path(a.build).name}_{a.manifest}_{a.split}" + (f"_mem{Path(mb).name}" if mb != a.build else "")
+           + (f"_gap{a.memory_gap_h:g}h" if a.memory_gap_h is not None else ""))
     print(f"[phase5] {tag}")
 
     x = LD.load_rows(a.build, BL.shore_dir_of(a.build))
@@ -259,7 +280,7 @@ def main(argv=None):
         raise AssertionError("τα παράθυρα του query δεν ευθυγραμμίζονται με το load_split")
     m = states(xm, wm)
     q = states(x, wq, m["ref_lat"])
-    qi, mj = neighbours(q, m)
+    qi, mj = neighbours(q, m, gap_min=None if a.memory_gap_h is None else a.memory_gap_h * 60)
     pred, best = knn_predict(q, m, qi, mj, q["cv"])
     print(f"  μνήμη: {len(wm):,} παράθυρα, {wm['mmsi'].nunique():,} πλοία | query: {len(wq):,} | ζεύγη: {len(qi):,}")
 
@@ -287,7 +308,8 @@ def main(argv=None):
            "memory": {"build": mb, "n_windows": int(len(wm)), "n_vessels": int(wm["mmsi"].nunique()),
                       "mmsi": sorted(int(v) for v in wm["mmsi"].unique())},
            "query": {"build": a.build, "manifest": a.manifest, "split": a.split, "n": int(len(wq))},
-           "strata": summary(df), "criteria": criteria(df)}
+           "strata": summary(df), "criteria": criteria(df),
+           "knn_vs": {n: knn_vs(df, n) for n in ("m0", "final") if f"fde_{n}" in df}}
     try:
         res["commit"] = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True, stderr=subprocess.DEVNULL).strip()
     except Exception:  # noqa: BLE001
@@ -300,6 +322,8 @@ def main(argv=None):
         if name in ("all", "busy (hab_n>=0.5)", "easy & busy") or name.startswith("tier_cv"):
             print(f"  {name:<20} n={r['n']:>8,} κάλυψη {r['coverage']:.0%} | "
                   + " | ".join(f"{k} {v}" for k, v in r.items() if k not in ("n", "coverage")))
+    for n, r in res["knn_vs"].items():
+        print(f"  knn_mean − {n}: " + " | ".join(f"{t} {v['mean']:+.1f} ± {v['se']:.1f} (z {v['z']:+.1f})" for t, v in r.items()))
     if res["criteria"]:
         print(f"  κριτήρια: {res['criteria']}")
     print(f"[phase5] → {out / (tag + '.json')}")
