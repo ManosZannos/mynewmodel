@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""Synthetic tests for phase5_ceiling.py (spec §12.11). Tests with 'torch' in the name need torch (server only)."""
+from __future__ import annotations
+import json, shutil, sys, tempfile, traceback
+from pathlib import Path
+import numpy as np
+import pandas as pd
+import loader as LD
+import phase5_ceiling as C
+import stageD_field as D
+from test_loader import _track
+from test_stageD import _build, _bend
+
+
+def _states(tracks):
+    x = pd.concat(tracks, ignore_index=True).sort_values(["mmsi", "t"], kind="mergesort").reset_index(drop=True)
+    x["tm"] = ((x["t"] - pd.Timestamp(0, tz="UTC")) // pd.Timedelta(minutes=1)).astype(np.int64)
+    import stageB_manifests as SB
+    w = SB.build_windows(x, SB.DEFAULTS)
+    w = w[w["eligible"] == 1].reset_index(drop=True)
+    return x, w, C.states(x, w)
+
+
+def test_states_match_stageD_window_state():
+    """Position at t0, course and speed are those of the polar field (stageD_field.window_state)."""
+    x, w, s = _states([_track(1, 40, turn_deg_per_min=2.0), _track(2, 40, lat0=33.1, speed_kn=6.0)])
+    ref = D.window_state(x, w)
+    assert np.allclose(s["lat"], ref["lat"]) and np.allclose(s["lon"], ref["lon"])
+    assert np.allclose(s["speed"], ref["speed"])
+    assert np.allclose((90.0 - np.degrees(s["th"])) % 360.0, ref["course"])
+
+
+def test_body_frame_roundtrip():
+    """The stored future, rotated back from the course frame and moved to the t0 position, is the loader target."""
+    x, w, s = _states([_track(1, 40, turn_deg_per_min=3.0)])
+    back = C.P3.rot(s["body"], -s["th"]) + s["p0"][:, None, :]
+    assert np.allclose(back, s["fut"], atol=1e-6)
+    assert (s["body"][:, -1, 0] > 0).all(), "μπροστά = +x στο πλαίσιο της πορείας"
+
+
+def test_neighbours_filters_and_k():
+    """Only candidates within radius, course and speed limits, never the same vessel, at most k per query,
+    nearest first."""
+    rng = np.random.default_rng(0)
+    n = 200
+    mem = {"xy": rng.uniform(-400, 400, (n, 2)), "th": np.radians(rng.uniform(-40, 40, n)),
+           "speed": 300.0 * np.exp(rng.uniform(-0.6, 0.6, n)), "mmsi": rng.integers(1, 50, n)}
+    q = {"xy": np.zeros((1, 2)), "th": np.zeros(1), "speed": np.array([300.0]), "mmsi": np.array([7])}
+    cfg = {**C.CFG, "k": 5}
+    qi, mj = C.neighbours(q, mem, cfg)
+    assert len(qi) == 5 and (qi == 0).all()
+    d = np.linalg.norm(mem["xy"][mj], axis=1)
+    assert (d <= 250).all() and (np.abs(np.degrees(mem["th"][mj])) <= 22.5).all()
+    assert (np.abs(np.log(mem["speed"][mj] / 300.0)) <= np.log(1.5) + 1e-12).all() and (mem["mmsi"][mj] != 7).all()
+    ok = ((np.linalg.norm(mem["xy"], axis=1) <= 250) & (np.abs(np.degrees(mem["th"])) <= 22.5)
+          & (np.abs(np.log(mem["speed"] / 300.0)) <= np.log(1.5)) & (mem["mmsi"] != 7))
+    sc = C.score(q, mem, np.zeros(n, int), np.arange(n))
+    assert set(mj) == set(np.flatnonzero(ok)[np.argsort(sc[ok])[:5]]), "όχι οι 5 καλύτεροι"
+
+
+def test_neighbours_cross_cell_edges():
+    """A candidate 10 m away but in the next 250 m cell is found (3x3 cell search)."""
+    mem = {"xy": np.array([[249.0 + 10.0, 0.0]]), "th": np.zeros(1), "speed": np.array([300.0]), "mmsi": np.array([1])}
+    q = {"xy": np.array([[249.0, 0.0]]), "th": np.zeros(1), "speed": np.array([300.0]), "mmsi": np.array([2])}
+    qi, mj = C.neighbours(q, mem, C.CFG)
+    assert list(qi) == [0] and list(mj) == [0]
+
+
+def test_knn_mean_rotates_and_scales():
+    """A memory vessel sailing east at speed v; a query sailing north at 2v in the same place (course limit off):
+    knn_mean = the memory future turned to north and twice as long."""
+    _, _, m = _states([_track(1, 40, speed_kn=5.0)])
+    q = {k: (v[:1].copy() if isinstance(v, np.ndarray) else v) for k, v in m.items()}
+    q["th"], q["speed"], q["mmsi"] = np.array([np.pi / 2]), m["speed"][:1] * 2, np.array([99])
+    q["p0"] = np.zeros((1, 2))
+    pred, best = C.knn_predict(q, m, np.zeros(1, int), np.array([0]), q["cv"])
+    end = m["body"][0, -1, 0] * 2
+    assert np.allclose(pred[0, -1], [0.0, end], atol=1e-6), pred[0, -1]
+
+
+def test_no_neighbour_falls_back_to_cv():
+    _, _, m = _states([_track(1, 40)])
+    q = {k: (v[:1].copy() if isinstance(v, np.ndarray) else v) for k, v in m.items()}
+    pred, best = C.knn_predict(q, m, np.zeros(0, int), np.zeros(0, int), q["cv"])
+    assert np.allclose(pred, q["cv"]) and np.isnan(best).all()
+
+
+def test_cluster_bootstrap_ci():
+    """CI around the true mean, and wider when windows of one vessel are correlated than when they are not."""
+    rng = np.random.default_rng(0)
+    m = np.repeat(np.arange(50), 20)
+    d_vessel = np.repeat(rng.normal(-5, 10, 50), 20) + rng.normal(0, 1, 1000)
+    lo, hi = C.boot_ci(d_vessel, m, B=500)
+    assert lo < d_vessel.mean() < hi and hi - lo > 4
+    lo2, hi2 = C.boot_ci(rng.normal(-5, 1, 1000), np.arange(1000), B=500)
+    assert hi2 - lo2 < 0.5
+
+
+def test_gate_three_of_four():
+    ok = {"coverage": True, "best_hard": True, "easy_busy": True}
+    bad = {**ok, "easy_busy": False}
+    assert C.gate([ok, ok, ok, bad])["pass"] and not C.gate([ok, ok, bad, bad])["pass"]
+
+
+def test_refuses_test_split_and_sf():
+    for argv, msg in ((["--build", "dataset/socal_x", "--split", "test"], "test"),
+                      (["--build", "dataset/sf_2025-03_abc"], "sf")):
+        try:
+            C.main(argv)
+        except SystemExit as e:
+            assert msg in str(e), e
+        else:
+            raise AssertionError(f"δεν σταμάτησε: {argv}")
+
+
+def _lane_build(d):
+    """Train vessels 1-3 and val vessel 4 on one bending lane; val vessel 5 alone and straight, far away."""
+    tracks = [_bend(m, 32.999 + 0.0002 * m) for m in (1, 2, 3)] + [_bend(4, 32.9995), _track(5, 60, lat0=34.0)]
+    _build(d, tracks)
+    w = pd.read_csv(d / "stageB" / "windows.csv.gz")
+    w["headline"] = 1
+    w.to_csv(d / "stageB" / "windows.csv.gz", index=False)
+    D.main([str(d), "--skip_land"])
+
+
+def test_end_to_end_without_models():
+    """Files -> JSON: memory only from train vessels outside early stopping; val vessels on the same lane as the
+    train vessels get neighbours and beat the CV where the lane bends; a val vessel elsewhere falls back to CV."""
+    d = Path(tempfile.mkdtemp())
+    try:
+        _lane_build(d)
+        r = C.main(["--build", str(d), "--out_dir", str(d / "out")])
+        df = pd.read_parquet(d / "out" / f"{r['tag']}.parquet")
+        assert set(df["mmsi"]) == {4, 5} and r["memory"]["n_vessels"] <= 3
+        assert (BL_hash := C.BL._hash01(np.array(r["memory"]["mmsi"]))).min() >= 0.1, BL_hash
+        assert df.loc[df["mmsi"] == 5, "n_nb"].eq(0).all() and np.allclose(df.loc[df["mmsi"] == 5, "fde_knn_mean"],
+                                                                            df.loc[df["mmsi"] == 5, "fde_cv"])
+        v4 = df[df["mmsi"] == 4]
+        assert (v4["n_nb"] > 0).all() and v4["fde_knn_mean"].mean() < v4["fde_cv"].mean()
+        assert r["criteria"] is None, "χωρίς τελικό μοντέλο δεν κρίνεται η πύλη"
+        assert json.loads((d / "out" / f"{r['tag']}.json").read_text(encoding="utf-8"))["version"] == C.VERSION
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_torch_checkpoints_per_window():
+    """phase3.py checkpoints are read with their own architecture and context; an untrained net is exactly the CV,
+    so its per-window FDE equals fde_cv; one column per seed, and the criteria are judged."""
+    import phase3 as P3
+    d = Path(tempfile.mkdtemp())
+    try:
+        _lane_build(d)
+        cols = pd.read_parquet(d / "stageD" / "field.parquet").columns
+        for name, ch in (("m0", []), ("final", ["habit"])):
+            for s in (0, 1):
+                arch = {"encoder": "tcn", "hidden": 8, "no_cv": False, "no_rotate": False, "channels": ch,
+                        "shuffle_train": False, "loss": "huber", "field_dir": "stageD",
+                        "n_ctx": len(P3.field_columns(ch, cols))}
+                P3.save_checkpoint(d / f"{name}_s{s}.pt", P3.make_net(arch), arch, {"seed": s})
+        r = C.main(["--build", str(d), "--out_dir", str(d / "out"), "--m0", str(d / "m0_s?.pt"),
+                    "--final", str(d / "final_s?.pt")])
+        df = pd.read_parquet(d / "out" / f"{r['tag']}.parquet")
+        assert r["seeds"] == {"m0": [0, 1], "final": [0, 1]} and {"fde_final_s0", "fde_final_s1"} <= set(df.columns)
+        assert np.allclose(df["fde_final"], df["fde_cv"], atol=1e-3) and np.allclose(df["fde_m0"], df["fde_cv"], atol=1e-3)
+        assert r["criteria"] is not None and set(r["criteria"]) >= {"coverage", "best_hard", "easy_busy"}
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    k = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else ""
+    tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f) and k in n]
+    bad = 0
+    for n, f in tests:
+        try:
+            f(); print(f"  ✓ {n}")
+        except Exception as e:  # noqa: BLE001
+            bad += 1; print(f"  ✗ {n}: {str(e).splitlines()[0] if str(e) else type(e).__name__}")
+            if "-v" in sys.argv: traceback.print_exc()
+    print(f"\n{len(tests) - bad} πέρασαν, {bad} απέτυχαν από {len(tests)}")
+    sys.exit(1 if bad else 0)
