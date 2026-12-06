@@ -261,6 +261,97 @@ def test_torch_checkpoints_per_window():
         shutil.rmtree(d, ignore_errors=True)
 
 
+
+def _model_build(d, later=pd.Timedelta(days=2)):
+    """Lane build + stage F (24 h gap) + the val split arrays of phase5.py."""
+    import phase5 as P5
+    _stageF(d, later)
+    x = LD.load_rows(str(d), C.BL.shore_dir_of(str(d)))
+    ev = LD.load_split(str(d), "vessel", "val", x=x)
+    p = C.P3.prepare(ev)
+    p["c"] = P5.memory_context(str(d), ev, p, "stageF")
+    return P5, ev, p
+
+
+def test_torch_uniform_attention_is_knn_mean_and_no_neighbour_gate_is_zero():
+    """With the attention scorer at zero the memory branch is exactly knn_mean of phase5_ceiling (the neighbour
+    futures, speed-scaled, in the query's course frame); without a neighbour g = 0 and the output is the physics
+    branch; untrained, the physics branch is the CV."""
+    import torch
+    d = Path(tempfile.mkdtemp())
+    try:
+        P5, ev, p = _model_build(d)
+        arch = {"hidden": 16, "k": C.CFG["k"], "memory_dir": "stageF"}
+        model = P5.make_model(arch)
+        model.set_bank(np.load(d / "stageF" / "bank.npz")["body"])
+        torch.nn.init.zeros_(model.att.weight); torch.nn.init.zeros_(model.att.bias)
+        with torch.no_grad():
+            phys, mem, g = (t.numpy() for t in model.parts(torch.from_numpy(p["x"]), torch.from_numpy(p["c"])))
+        ix, bank = np.load(d / "stageF" / "index.npz"), np.load(d / "stageF" / "bank.npz")
+        r = np.searchsorted(ix["window_id"], ev["meta"]["window_id"].to_numpy())
+        nb = ix["nb"][r]
+        has = (nb >= 0).any(1)
+        assert has.any() and (~has).any()
+        q = {"th": ix["th"][r].astype(float), "speed": ix["speed"][r].astype(float), "fut": ev["fut"].astype(float),
+             "p0": p["cv"][:, 1] - p["cv"][:, 0]}
+        q["p0"] = q["p0"] * (ev["meta"]["p_age_s"].to_numpy() / 60.0)[:, None]
+        m = {"body": bank["body"].astype(float), "speed": bank["speed"].astype(float)}
+        qi, mj = np.nonzero(nb >= 0)
+        knn, _ = C.knn_predict(q, m, qi, nb[qi, mj], p["cv"])
+        mem_m = C.P3.rot(mem.astype(float) * C.P3.RES_SCALE, -p["th"]) + p["cv"]
+        assert np.allclose(mem_m[has], knn[has], atol=0.5), np.abs(mem_m[has] - knn[has]).max()
+        assert (g[~has] == 0).all() and (g[has] > 0).all() and np.allclose(phys, 0)
+        with torch.no_grad():
+            out = model(torch.from_numpy(p["x"]), torch.from_numpy(p["c"])).numpy()
+        assert np.allclose(out[~has], phys[~has])
+        assert not any("bank" in k for k in model.state_dict()), "η μνήμη δεν αποθηκεύεται στο checkpoint"
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def _train_build(d, later):
+    """Train: lane vessels 1-3 and early-stopping vessel 8 (on the lane, 1 day later); val: vessel 9 on the lane
+    `later` after them and vessel 10 alone, far away. Stage D and stage F (24 h gap) on it."""
+    tracks = [_bend(m, 32.999 + 0.0002 * m) for m in (1, 2, 3)] + [_bend(8, 32.9993), _bend(9, 32.9995),
+                                                                    _track(10, 60, lat0=34.0)]
+    tracks[3]["t"] = tracks[3]["t"] + pd.Timedelta(days=1)
+    tracks[4]["t"] = tracks[4]["t"] + later
+    _build(d, tracks, n_train=8)
+    D.main([str(d), "--skip_land"])
+    F.main([str(d)])
+
+
+def test_torch_train_then_swap_memory():
+    """Training writes a checkpoint without the bank; --load_model on another build uses that build's memory
+    (bank size of the other build), reads the architecture from the checkpoint and writes per-window errors and g.
+    Training evaluates on val only; sf is refused for training."""
+    import phase5 as P5
+    d1, d2 = Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp())
+    try:
+        _train_build(d1, pd.Timedelta(days=2))
+        _train_build(d2, pd.Timedelta(days=3))
+        r1 = P5.main(["--train_build", str(d1), "--hidden", "16", "--epochs", "2", "--out_dir", str(d1 / "out")])
+        import torch
+        ck = torch.load(r1["model_path"], map_location="cpu")
+        assert ck["arch"]["hidden"] == 16 and ck["version"] == P5.VERSION and not any("bank" in k for k in ck["state"])
+        r2 = P5.main(["--train_build", str(d1), "--load_model", r1["model_path"], "--eval_build", str(d2),
+                      "--hidden", "64", "--out_dir", str(d2 / "out")])
+        assert r2["memory"]["bank_windows"] == len(np.load(d2 / "stageF" / "bank.npz")["window_id"])
+        assert r2["n_params"] == r1["n_params"]
+        w = pd.read_parquet(Path(d2 / "out") / f"{r2['tag']}_windows.parquet")
+        assert {"window_id", "mmsi", "tier_cv", "headline", "fde", "g", "n_nb"} <= set(w.columns) and len(w) == r2["metrics"]["all"]["n"]
+        assert (w.loc[w["n_nb"] == 0, "g"] == 0).all()
+        for argv in (["--train_build", str(d1), "--eval_split", "test"],):
+            try:
+                P5.main(argv)
+            except SystemExit as e:
+                assert "val" in str(e)
+            else:
+                raise AssertionError(argv)
+    finally:
+        shutil.rmtree(d1, ignore_errors=True); shutil.rmtree(d2, ignore_errors=True)
+
+
 if __name__ == "__main__":
     k = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else ""
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f) and k in n]
