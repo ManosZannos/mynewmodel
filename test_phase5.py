@@ -576,6 +576,96 @@ def test_judge_step4_curve():
         assert b["curve"]["7"]["mem_vs_ft"]["z"] < -3 and r["regions"]["D"]["curve"]["7"]["mem_vs_ft"]["z"] > 3
         assert np.isclose(b["ref"]["m0_region_all_days"], 301.0) and np.isclose(b["ref"]["final_socal"], 250.0)
         assert "finetune" not in b["curve"]["all"] and r["c_n7"] == 2 and r["pass"]
+        ci = b["curve"]["7"]["mem_vs_ft"]["vessel_boot_ci95"]
+        assert ci[0] <= ci[1] < 0 and abs(np.mean(ci) - b["curve"]["7"]["mem_vs_ft"]["mean"]) < 0.5 and r["regions"]["D"]["curve"]["7"]["mem_vs_ft"]["vessel_boot_ci95"][0] > 0
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_states_past_and_stageF_bank_past():
+    """past: the observed positions relative to the t0 position in the course frame, 0 where not available;
+    stage F v0.3 stores it (and past_ok) in the bank, aligned with body."""
+    x, w, s = _states([_track(1, 40, turn_deg_per_min=3.0), _track(2, 40, lat0=33.1, speed_kn=6.0)])
+    obs, _, pos, _ = LD.make_arrays(x, w)
+    ok = obs[:, :LD.OBS, LD.FEATURES.index("available")] > 0
+    back = C.P3.rot(s["past"], -s["th"]) + s["p0"][:, None, :]
+    assert np.array_equal(s["past_ok"], ok) and np.allclose(back[ok], pos[ok], atol=1e-6) and (s["past"][~ok] == 0).all()
+    assert (s["past"][ok[:, 0], 0, 0] < 0).all(), "το παρελθόν είναι πίσω: −x στο πλαίσιο της πορείας"
+    d = Path(tempfile.mkdtemp())
+    try:
+        meta, ix, bank = _stageF(d)
+        assert meta["version"] == F.VERSION and bank["past"].shape == (len(bank["window_id"]), LD.OBS, 2)
+        assert bank["past_ok"].dtype == bool and bank["past_ok"].any(1).all()
+        x2 = LD.load_rows(str(d), C.BL.shore_dir_of(str(d)))
+        wm = LD._read_tab(d / "stageB" / "windows.parquet").set_index("window_id").loc[bank["window_id"]].reset_index()
+        ref = C.states(C.BL.train_rows(str(d), str(d), x2), wm)
+        assert np.allclose(bank["past"], ref["past"], atol=1e-3) and np.array_equal(bank["past_ok"], ref["past_ok"])
+        assert np.allclose(bank["body"], ref["body"], atol=1e-3)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_torch_agree_past_mismatch():
+    """phase5_agree mismatch: 0 for a neighbour whose past equals the query's, also when it is slower and the
+    speed ratio restores it (as for the future); the RMS distance for a shifted past; unavailable points do not
+    count. A memory without past (stage F v0.2) is refused."""
+    import torch
+    import phase5_agree as A
+    k, T, P = C.CFG["k"], LD.OBS, LD.PRED
+    qp = np.stack([-200.0 * np.arange(T)[::-1], 30.0 * np.sin(np.arange(T))], axis=1)
+    half = qp * [0.5, 1.0]
+    other = qp + 150.0
+    ok = np.ones((3, T), bool)
+    ok[2, :3] = False
+    model = A.make_model({"hidden": 8, "k": k, "memory_dir": "stageF", "corrupt": A.CORRUPT})
+    model.set_bank({"body": np.zeros((3, P, 2)), "past": np.stack([qp, half, other]), "past_ok": ok})
+    c = np.zeros((1, 5 * k + 2 * P + 3 * T), np.float32)
+    c[0, :k] = -1
+    c[0, :3], c[0, k:k + 3] = [0, 1, 2], [1.0, 2.0, 1.0]
+    a = 5 * k + 2 * P
+    c[0, a:a + 2 * T], c[0, a + 2 * T:] = (qp / A.S).ravel(), 1.0
+    with torch.no_grad():
+        mis = model.mismatch(torch.from_numpy(c)).numpy()[0] * A.S
+    assert np.allclose(mis[:2], 0, atol=1e-2) and np.isclose(mis[2], 150.0 * np.sqrt(2), atol=1e-2), mis[:3]
+    c[0, a + 2 * T:] = 0.0
+    with torch.no_grad():
+        assert (model.mismatch(torch.from_numpy(c)).numpy() == 0).all()
+    try:
+        model.set_bank({"body": np.zeros((3, P, 2))})
+    except SystemExit as e:
+        assert "stageF" in str(e)
+    else:
+        raise AssertionError("μνήμη χωρίς past")
+
+
+def test_torch_agree_corrupts_training_windows_only():
+    """corrupt(): a fraction of the covered windows get the neighbour block of another covered window; windows
+    without neighbours and the own columns (offset, past) never change. End to end: tag m5a_, checkpoint of this
+    variant, per-window mismatch (0 without neighbour) and the mechanism checks of phase5.py."""
+    import torch
+    import phase5_agree as A
+    k = C.CFG["k"]
+    c = np.random.default_rng(0).normal(size=(8, 5 * k + 40)).astype(np.float32)
+    c[:4, :k] = np.arange(4)[:, None] * k + np.arange(k)
+    c[4:, :k] = -1
+    c0 = c.copy()
+    info = A.corrupt({"c": c}, {"k": k, "corrupt": 0.5}, 0)
+    changed = (c != c0).any(1)
+    assert info == {"corrupted": 2, "covered": 4} and changed.sum() <= 2 and not changed[4:].any()
+    assert np.array_equal(c[:, 5 * k:], c0[:, 5 * k:])
+    assert all(any(np.array_equal(c[i, :5 * k], c0[j, :5 * k]) for j in range(4)) for i in range(4))
+    d = Path(tempfile.mkdtemp())
+    try:
+        _train_build(d, pd.Timedelta(days=2))
+        r = A.main(["--train_build", str(d), "--hidden", "16", "--epochs", "1", "--out_dir", str(d / "out")])
+        assert r["tag"].startswith("m5a_") and r["train"]["corrupted"] == round(A.CORRUPT * r["train"]["covered"])
+        assert r["train"]["covered"] <= r["train"]["n_train"] and r["versions"]["model"] == A.VERSION
+        ck = torch.load(r["model_path"], map_location="cpu")
+        assert ck["version"] == A.VERSION and ck["arch"]["corrupt"] == A.CORRUPT
+        w = pd.read_parquet(d / "out" / f"{r['tag']}_windows.parquet")
+        assert (w.loc[w["n_nb"] == 0, ["mis", "g"]] == 0).all().all() and (w["mis"] >= 0).all()
+        rs = A.main(["--train_build", str(d), "--load_model", r["model_path"], "--shuffle_memory", "--out_dir", str(d / "out")])
+        assert rs["tag"].startswith("m5a_") and rs["tag"].endswith("_shufmem") and rs["n_params"] == r["n_params"]
     finally:
         shutil.rmtree(d, ignore_errors=True)
 

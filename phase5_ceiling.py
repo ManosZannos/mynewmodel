@@ -33,7 +33,7 @@ import baselines as BL
 import loader as LD
 import phase3 as P3
 
-VERSION = "phase5-ceiling-v0.4"   # v0.4: window_t0, minutes, subset, --judge4 (step 4); v0.3: --judge (spec §12.13); v0.2: --memory_gap_h (spec §12.12); default output unchanged
+VERSION = "phase5-ceiling-v0.5"   # v0.5: past_frame, states past, judge4 vessel bootstrap; v0.4: window_t0, minutes, subset, --judge4 (step 4); v0.3: --judge (spec §12.13); v0.2: --memory_gap_h (spec §12.12); default output unchanged
 CFG = {"radius_m": 250.0, "course_deg": 22.5, "speed_ratio": 1.5, "k": 16,          # spec §12.11, fixed
        "min_cover": 0.5, "best_ratio": 0.8, "busy_hab_n": 0.5, "boot": 2000}
 _OFF = 1_000_000
@@ -75,11 +75,19 @@ def subset(d, mask):
     return out
 
 
+def past_frame(pos, obs, p0, th):
+    """Observed past (n, OBS, 2) relative to the t0 position in the course frame (m), 0 where not available,
+    and its availability (n, OBS) from the loader's causal observation."""
+    ok = obs[:, :LD.OBS, LD.FEATURES.index("available")] > 0
+    past = P3.rot(np.asarray(pos, np.float64) - p0[:, None, :], th)
+    return np.where(ok[..., None], past, 0.0), ok
+
+
 def states(x, w, ref_lat=None):
     """Per window, at t0: position (last report moved with the CV velocity, as stageD_field.window_state), course
-    th (rad from east, as phase3.course), speed (m/min); the future relative to that position in the course frame
-    (body), and in the loader frame (fut, cv, p0) for the errors."""
-    _, fut, pos, extra = LD.make_arrays(x, w)
+    th (rad from east, as phase3.course), speed (m/min); the future (body) and the observed past (past, past_ok)
+    relative to that position in the course frame, and in the loader frame (fut, cv, p0) for the errors."""
+    obs, fut, pos, extra = LD.make_arrays(x, w)
     cv, th = P3.course(pos, extra["last_avail"], extra["p_age_s"])
     v = cv[:, 1] - cv[:, 0]
     p0 = v * (extra["p_age_s"] / 60.0)[:, None]
@@ -90,7 +98,9 @@ def states(x, w, ref_lat=None):
     ref = float(np.mean(lat)) if ref_lat is None else ref_lat
     xy = np.stack([np.radians(lon) * LD.R_EARTH * np.cos(np.radians(ref)), np.radians(lat) * LD.R_EARTH], axis=1)
     body = P3.rot(fut.astype(np.float64) - p0[:, None, :], th)
+    past, past_ok = past_frame(pos, obs, p0, th)
     return {"lat": lat, "lon": lon, "xy": xy, "th": th, "speed": np.linalg.norm(v, axis=1), "p0": p0, "body": body,
+            "past": past, "past_ok": past_ok,
             "fut": fut.astype(np.float64), "cv": cv, "mmsi": w["mmsi"].to_numpy(), "ref_lat": ref,
             "t0": w["t_start"].to_numpy() + LD.OBS - 1, "t_end": w["t_start"].to_numpy() + LD.OBS + LD.PRED - 1}
 
@@ -326,7 +336,8 @@ def judge4(mem_glob, ft_glob, ref_regional, ref_socal, n_crit=7.0):
     """Spec §12.14: per region and N days of target data, phase5.py with an N-day memory (memory), the SoCal M0
     fine-tuned on the same days (finetune) and an M0 trained on them from scratch (scratch); headline windows from
     the cutoff on, paired seed with seed. References on the same windows: M0 of the region (all days), SoCal M0 and
-    SoCal final. Criterion: at N = n_crit, memory - finetune z < -3 in >= 2 regions."""
+    SoCal final. Criterion: at N = n_crit, memory - finetune z < -3 in >= 2 regions. Descriptive: 95% interval of
+    memory - finetune per window (mean over common seeds), resampling whole vessels."""
     runs = {}
     for f in sorted(glob.glob(mem_glob)):
         r = json.loads(Path(f).read_text(encoding="utf-8"))
@@ -341,20 +352,24 @@ def judge4(mem_glob, ft_glob, ref_regional, ref_socal, n_crit=7.0):
             (r["mode"], f"{r['args']['days']:g}", int(r["args"]["seed"]), Path(f).with_name(r["tag"] + "_windows.parquet")))
     out = {"regions": {}}
     for reg, rs in sorted(runs.items()):
-        ids, fde = None, {}
+        ids, fde, per, mmsi = None, {}, {}, None
         for kind, n, seed, path in rs:
             w = pd.read_parquet(path)
             w = w[w["headline"] == 1].sort_values("window_id")
             if ids is None:
-                ids = w["window_id"].to_numpy()
+                ids, mmsi = w["window_id"].to_numpy(), w["mmsi"].to_numpy()
             elif not np.array_equal(ids, w["window_id"].to_numpy()):
                 raise AssertionError(f"{reg}: {path.name} αξιολογήθηκε σε άλλα παράθυρα")
             fde.setdefault(n, {}).setdefault(kind, {})[seed] = float(w["fde"].mean())
+            per.setdefault(n, {}).setdefault(kind, {})[seed] = w["fde"].to_numpy()
         curve = {}
         for n, kinds in sorted(fde.items(), key=lambda t: (t[0] == "all", float(t[0]) if t[0] != "all" else 0)):
             c = {k: round(float(np.mean(list(v.values()))), 2) for k, v in kinds.items()}
             if "memory" in kinds and "finetune" in kinds:
                 c["mem_vs_ft"] = _paired(kinds["memory"], kinds["finetune"])
+                pm, pf = per[n]["memory"], per[n]["finetune"]
+                d = np.mean([pm[s] - pf[s] for s in c["mem_vs_ft"]["seeds"]], axis=0)
+                c["mem_vs_ft"]["vessel_boot_ci95"] = [round(v, 1) for v in boot_ci(d, mmsi)]
             if "memory" in kinds and "scratch" in kinds:
                 c["mem_vs_scratch"] = _paired(kinds["memory"], kinds["scratch"])
             curve[n] = c
@@ -402,7 +417,9 @@ def main(argv=None):
             print(f"  {reg} (n={r['n']:,}) | αναφορές: {r['ref']}")
             for n, c in r["curve"].items():
                 print(f"    N={n:<4} " + " | ".join(f"{k} {v}" for k, v in c.items() if not isinstance(v, dict))
-                      + "".join(f" | {k} {v['mean']:+} ± {v['se']} (z {v['z']})" for k, v in c.items() if isinstance(v, dict)))
+                      + "".join(f" | {k} {v['mean']:+} ± {v['se']} (z {v['z']})"
+                                  + (f" CI ανά πλοίο {v['vessel_boot_ci95']}" if "vessel_boot_ci95" in v else "")
+                                  for k, v in c.items() if isinstance(v, dict)))
         print(f"[phase5] §12.14: μνήμη − fine-tuning στις 7 μέρες, z < −3 σε {j['c_n7']} περιοχές → "
               f"{'ΠΕΡΝΑ' if j['pass'] else 'ΔΕΝ ΠΕΡΝΑ'}")
         Path(a.out_dir).mkdir(parents=True, exist_ok=True)

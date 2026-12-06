@@ -127,8 +127,15 @@ def gates(model, p, device, bs=8192):
                                for a in range(0, len(p["x"]), bs)])
 
 
+# variant hooks (phase5_agree.py); the defaults are this model, unchanged
+V5 = {"version": VERSION, "prefix": "m5", "out_dir": "reports/phase5_model", "arch": {}, "make_model": make_model,
+      "context": memory_context, "set_bank": lambda model, bank: model.set_bank(bank["body"]),
+      "train_hook": None, "window_columns": None}
+
+
 # ---------------------------------------------------------------------------
-def main(argv=None):
+def main(argv=None, variant=None):
+    V = variant or V5
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--train_build", required=True)
     ap.add_argument("--manifest", default="vessel")
@@ -150,7 +157,7 @@ def main(argv=None):
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--tag", default=None)
-    ap.add_argument("--out_dir", default="reports/phase5_model")
+    ap.add_argument("--out_dir", default=V["out_dir"])
     a = ap.parse_args(argv)
     a.no_cv, a.loss = False, "huber"                       # phase3.train reads these; fixed for this model
     eb, em = a.eval_build or a.train_build, a.eval_manifest or a.manifest
@@ -167,11 +174,11 @@ def main(argv=None):
     if a.load_model:
         ck = torch.load(a.load_model, map_location=device)
         arch, seed = ck["arch"], ck["args"]["seed"]
-        model = make_model(arch).to(device)
+        model = V["make_model"](arch).to(device)
         model.load_state_dict(ck["state"])
     else:
-        arch, seed = {"hidden": a.hidden, "k": C.CFG["k"], "memory_dir": a.memory_dir}, a.seed
-    tag = a.tag or (f"m5_{Path(a.train_build).name}_{Path(eb).name}_{em}_{a.eval_split}_s{seed}"
+        arch, seed = {"hidden": a.hidden, "k": C.CFG["k"], "memory_dir": a.memory_dir, **V["arch"]}, a.seed
+    tag = a.tag or (f"{V['prefix']}_{Path(a.train_build).name}_{Path(eb).name}_{em}_{a.eval_split}_s{seed}"
                     + (f"_h{arch['hidden']}" if arch["hidden"] != 128 else "")
                     + (f"_{arch['memory_dir']}" if arch["memory_dir"] != "stageF" else "")
                     + ("_shufmem" if a.shuffle_memory else "") + ("_gateoff" if a.gate_off else "")
@@ -186,7 +193,7 @@ def main(argv=None):
     ev = LD.load_split(eb, em, a.eval_split, x=x_ev)
     if a.eval_from:
         ev = C.subset(ev, C.window_t0(eb, ev["meta"]["window_id"].to_numpy()) >= C.minutes(a.eval_from))
-    res = {"tag": tag, "versions": {"phase5": VERSION, "phase3": P3.PHASE3_VERSION, "baselines": BL.BASELINES_VERSION,
+    res = {"tag": tag, "versions": {"phase5": VERSION, "model": V["version"], "phase3": P3.PHASE3_VERSION, "baselines": BL.BASELINES_VERSION,
                                     "loader": LD.LOADER_VERSION, "phase5_ceiling": C.VERSION,
                                     "python": sys.version.split()[0], "numpy": np.__version__, "pandas": pd.__version__,
                                     "torch": torch.__version__},
@@ -205,27 +212,28 @@ def main(argv=None):
         if esm.all() or not esm.any():
             sys.exit("το train δεν χωρίζεται σε εκπαίδευση και early stopping (κανένα ή όλα τα πλοία στο 10%)")
         p = P3.prepare(tr)
-        p["c"] = memory_context(a.train_build, tr, p, arch["memory_dir"])
+        p["c"] = V["context"](a.train_build, tr, p, arch["memory_dir"])
         tr_p, es_p = ({k: v[m] for k, v in p.items()} for m in (~esm, esm))
+        hook = V["train_hook"](tr_p, arch, a.seed) if V["train_hook"] else {}      # training windows only
         print(f"  εκπαίδευση: {len(tr_p['x']):,} παράθυρα | early stopping: {len(es_p['x']):,} | "
               f"με γείτονα: {(tr_p['c'][:, 0] >= 0).mean():.1%}")
-        model = make_model(arch).to(device)
-        model.set_bank(np.load(Path(a.train_build) / arch["memory_dir"] / "bank.npz")["body"])
+        model = V["make_model"](arch).to(device)
+        V["set_bank"](model, np.load(Path(a.train_build) / arch["memory_dir"] / "bank.npz"))
         model, info = P3.train(model, tr_p, es_p, a, device)
-        res["train"] = {**info, "n_train": int(len(tr_p["x"])), "n_early_stop": int(len(es_p["x"]))}
+        res["train"] = {**info, **hook, "n_train": int(len(tr_p["x"])), "n_early_stop": int(len(es_p["x"]))}
         res["model_path"] = str(out / f"{tag}.pt")
         res["n_params"] = sum(q.numel() for q in model.parameters())
         torch.save({"state": model.state_dict(), "arch": arch, "args": res["args"], "n_params": res["n_params"],
-                    "version": VERSION}, res["model_path"])
+                    "version": V["version"]}, res["model_path"])
     print(f"  παράμετροι: {res['n_params']:,}")
 
     mdir = a.eval_memory_dir or arch["memory_dir"]
     bank = np.load(Path(eb) / mdir / "bank.npz")
-    model.set_bank(bank["body"])                                            # memory of the evaluation region
+    V["set_bank"](model, bank)                                              # memory of the evaluation region
     res["memory"] = {"build": eb, "dir": mdir, "bank_windows": int(len(bank["window_id"])),
                      "meta": json.loads((Path(eb) / mdir / "stageF_meta.json").read_text(encoding="utf-8"))}
     pv = P3.prepare(ev)
-    pv["c"] = memory_context(eb, ev, pv, mdir)
+    pv["c"] = V["context"](eb, ev, pv, mdir)
     if a.shuffle_memory:                                  # neighbour block of another window, own offset (p0 − CV)
         k5 = 5 * arch["k"]
         pv["c"][:, :k5] = pv["c"][np.random.default_rng(seed).permutation(len(pv["c"])), :k5]
@@ -237,7 +245,8 @@ def main(argv=None):
     meta = ev["meta"]
     w = pd.DataFrame({"window_id": meta["window_id"].to_numpy(), "mmsi": meta["mmsi"].to_numpy(),
                       "tier_cv": meta["tier_cv"].to_numpy(), "headline": meta["headline"].to_numpy(),
-                      "fde": fde, "ade": ade, "g": g, "n_nb": (pv["c"][:, :arch["k"]] >= 0).sum(1)})
+                      "fde": fde, "ade": ade, "g": g, "n_nb": (pv["c"][:, :arch["k"]] >= 0).sum(1),
+                      **(V["window_columns"](model, pv, device) if V["window_columns"] else {})})
     hw = w[w["headline"] == 1]
     res["gate"] = {t: {"n": int(len(v)), "coverage": round(float((v["n_nb"] > 0).mean()), 4),
                        "g_mean": round(float(v["g"].mean()), 4),

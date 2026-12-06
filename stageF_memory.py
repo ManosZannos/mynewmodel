@@ -8,7 +8,8 @@ stageF_memory.py — στάδιο Ζ: ευρετήριο μνήμης ιστορ
             μόνο παράθυρα που τελείωσαν ≥ --gap_h ώρες πριν από το t0 του query, έως k = 16 κατά σειρά βαθμού
 
 Έξοδος <build>/<out_name>/:
-  bank.npz    window_id, mmsi, t_end, speed (m/min), body (m, PRED, 2): το μέλλον στο πλαίσιο της πορείας του
+  bank.npz    window_id, mmsi, t_end, speed (m/min), past (m, OBS, 2) και past_ok (v0.3): το παρελθόν που
+              παρατηρήθηκε, στο ίδιο πλαίσιο με το body· body (m, PRED, 2): το μέλλον στο πλαίσιο της πορείας του
   index.npz   ανά query (ταξινομημένα κατά window_id): window_id, mmsi, t0, speed, th, nb (n, k) δείκτες στο bank
               (−1: κενό), d (m), dc (μοίρες), lr (ln λόγου ταχύτητας μνήμης/query)
   stageF_meta.json   έκδοση, ρυθμίσεις, funnel, commit
@@ -32,7 +33,7 @@ import baselines as BL
 import loader as LD
 import phase5_ceiling as C
 
-VERSION = "stageF-v0.2"      # v0.2: --cutoff/--memory_days, --memory_manifest/--memory_split, --no_gap
+VERSION = "stageF-v0.3"      # v0.3: bank past/past_ok (phase5_agree.py); v0.2: --cutoff/--memory_days, --memory_manifest/--memory_split, --no_gap
 
 
 def pair_features(q, m, qi, mj):
@@ -94,7 +95,8 @@ def main(argv=None):
     out = Path(build) / a.out_name
     out.mkdir(parents=True, exist_ok=True)
     np.savez(out / "bank.npz", window_id=wm["window_id"].to_numpy(), mmsi=m["mmsi"], t_end=m["t_end"],
-             speed=m["speed"].astype(np.float32), body=m["body"].astype(np.float32))
+             speed=m["speed"].astype(np.float32), body=m["body"].astype(np.float32),
+             past=m["past"].astype(np.float32), past_ok=m["past_ok"])
     np.savez(out / "index.npz", window_id=wq["window_id"].to_numpy(), mmsi=q["mmsi"], t0=q["t0"],
              speed=q["speed"].astype(np.float32), th=q["th"].astype(np.float32), nb=nb, **feats)
     funnel = {"train_windows": int(len(wt)), "memory": int(len(wm)), "dropped_early_stop": int((es & in_range).sum()),
