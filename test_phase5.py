@@ -733,6 +733,114 @@ def test_envship_overlap_with_our_build():
         shutil.rmtree(d, ignore_errors=True)
 
 
+def _envship_run_root(d):
+    """EnvShip-like source for envship_run: train vessels (3 outside early stopping + 1 inside) on 1 March and val /
+    test vessels on 3 March, all sailing east at 10 kn through the same anchor; val vessel 2 far away (lat 40).
+    Anchors files as in context_v1/environment/anchors."""
+    import envship_inspect as E
+    step = 10 * E.KN * E.DT_S
+    es = lambda m: C.BL._hash01([m])[0] < 0.1
+    pick = lambda sp, f, n: [m for m in range(100, 5000) if E.stable_split(m) == sp and f(m)][:n]
+    ids = {"train": pick("train", lambda m: not es(m), 3) + pick("train", es, 1),
+           "val": pick("val", lambda m: True, 2), "test": pick("test", lambda m: True, 2)}
+    for sp, ms in ids.items():
+        rows, anc = [], []
+        for i, m in enumerate(ms):
+            end = pd.Timestamp("2025-03-01T10:00:00Z") + pd.Timedelta(days=0 if sp == "train" else 2, minutes=i)
+            sid = f"{m}_{sp}_{i}"
+            rows.append({"sample_id": sid, "mmsi": m, "split": sp, "hist_end_ts": end.isoformat(),
+                         "pred_end_ts": (end + pd.Timedelta(minutes=10)).isoformat(),
+                         "hist_x_json": json.dumps(list(step * np.arange(-29, 1))), "hist_y_json": json.dumps([0.0] * 30),
+                         "fut_x_json": json.dumps(list(step * np.arange(1, 31))), "fut_y_json": json.dumps([0.0] * 30),
+                         "hist_sog_json": json.dumps([10.0] * 30), "hist_cog_sin_json": json.dumps([1.0] * 30),
+                         "hist_cog_cos_json": json.dumps([0.0] * 30), "hist_interp_json": json.dumps([False] * 30)})
+            far = sp == "val" and i == 1
+            anc.append({"sample_id": sid, "anchor_lat": 40.0 if far else 33.0 + 1e-5 * i, "anchor_lon": -118.0})
+        (d / "noaa" / sp).mkdir(parents=True)
+        (d / "noaa" / "anchors").mkdir(exist_ok=True)
+        pd.DataFrame(rows).to_csv(d / "noaa" / sp / "part-000.csv.gz", index=False)
+        pd.DataFrame(anc).to_csv(d / "noaa" / "anchors" / f"{sp}_anchors.csv", index=False)
+    return ids, step
+
+
+def test_envship_to_loader_and_20s():
+    """Minute points every 3rd 20 s point: positions, steps and SOG in the loader's causal FEATURES (origin = last
+    history point, token with age 0); our causal CV then reproduces a straight future exactly, and the linear
+    interpolation back to 20 s is exact on it."""
+    import envship_run as R
+    d = Path(tempfile.mkdtemp())
+    try:
+        ids, step = _envship_run_root(d)
+        ev = R.load(str(d), "noaa", "val")
+        I = {f: i for i, f in enumerate(LD.FEATURES)}
+        x = ev["obs"][:, :LD.OBS, I["x"]] * LD.SCALES["pos_m"]
+        assert np.allclose(x, 3 * step * (np.arange(LD.OBS) - 9), atol=1e-2) and ev["obs"].shape[1:] == (LD.OBS + 1, len(LD.FEATURES))
+        assert np.allclose(ev["obs"][:, 1:LD.OBS, I["dx"]] * LD.SCALES["step_m"], 3 * step, atol=1e-3)
+        assert np.allclose(ev["obs"][:, :, I["sog"]], 0.5) and (ev["obs"][:, -1, [I["x"], I["y"], I["dt_min"]]] == 0).all()
+        assert np.allclose(ev["fut"][..., 0], 3 * step * np.arange(1, LD.PRED + 1), atol=1e-2)
+        assert list(ev["meta"]["lat"]) == [33.0, 40.0]
+        p = C.P3.prepare(ev)
+        assert np.allclose(p["cv"], ev["fut"], atol=1e-2) and np.allclose(p["th"], 0)
+        assert np.allclose(R.to_20s(ev["fut"].astype(float)), ev["fut20"], atol=1e-2)
+        try:
+            R.main(["--root", str(d), "--split", "test"])
+        except SystemExit as e:
+            assert "--load_model" in str(e)
+        else:
+            raise AssertionError("test χωρίς checkpoint")
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_envship_memory_gap_vessels_and_bands():
+    """--build_memory: the bank is the train windows outside early stopping; train queries get no neighbour (same
+    day, 24 h gap); the val vessel at the same anchor two days later gets every memory window, the one at lat 40
+    none; the index fits phase5.memory_context (same window ids and course)."""
+    import envship_run as R
+    import phase5 as P5
+    d = Path(tempfile.mkdtemp())
+    try:
+        ids, step = _envship_run_root(d)
+        R.build_memory(str(d), "noaa")
+        bank = np.load(d / "noaa" / "stageF_val" / "bank.npz")
+        assert set(bank["mmsi"]) == set(ids["train"][:3]) and bank["past"].shape == (3, LD.OBS, 2)
+        assert (np.load(d / "noaa" / "stageF_train" / "index.npz")["nb"] < 0).all()
+        nb = np.load(d / "noaa" / "stageF_val" / "index.npz")["nb"]
+        assert sorted(nb[0][nb[0] >= 0]) == [0, 1, 2] and (nb[1] < 0).all()
+        ev = R.load(str(d), "noaa", "val")
+        p = C.P3.prepare(ev)
+        c = P5.memory_context(str(d / "noaa"), ev, p, "stageF_val")
+        assert c.shape[0] == 2 and np.allclose(c[0, C.CFG["k"]:C.CFG["k"] + 3], 1.0, atol=1e-3)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_torch_envship_train_eval_and_judge():
+    """M0 and the memory model train on the EnvShip train split (early stopping on our vessels), evaluate on val
+    at 20 s with the references beside them; a checkpoint evaluates on test; --judge pairs the seeds."""
+    import envship_run as R
+    d = Path(tempfile.mkdtemp())
+    try:
+        _envship_run_root(d)
+        R.build_memory(str(d), "noaa")
+        base = ["--root", str(d), "--source", "noaa", "--epochs", "1", "--out_dir", str(d / "out")]
+        r0 = R.main(base + ["--model", "m0"])
+        ra = R.main(base + ["--model", "agree"])
+        assert r0["reference"]["dead_reckoning"] == (0.0, 0.0) and r0["reference"]["minute_grid_interp_cost"][0] < 0.05
+        assert ra["gate"]["coverage"] == 0.5 and r0["train"]["n_early_stop"] == 1 and ra["train"]["n_train"] == 3
+        rt = R.main(["--root", str(d), "--source", "noaa", "--split", "test", "--load_model", ra["model_path"],
+                     "--out_dir", str(d / "out")])
+        assert rt["tag"] == "es_noaa_agree_test_s0" and rt["metrics"]["n"] == 2
+        for k, (m0, ag) in enumerate(((100.0, 90.0), (101.0, 90.5), (99.0, 89.0))):
+            for name, v in (("m0", m0), ("agree", ag)):
+                (d / "out" / f"j_{name}_{k}.json").write_text(json.dumps(
+                    {"source": "noaa", "model": name, "seed": k, "metrics": {"ADE": v}}), encoding="utf-8")
+        j = R.judge(str(d / "out" / "j_*.json"))
+        assert j["noaa"]["mean"] == -10.17 and j["noaa"]["pass"]
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 if __name__ == "__main__":
     k = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else ""
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f) and k in n]
