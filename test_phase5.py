@@ -670,6 +670,69 @@ def test_torch_agree_corrupts_training_windows_only():
         shutil.rmtree(d, ignore_errors=True)
 
 
+def _envship_root(d):
+    """Synthetic EnvShip Track A: per split two vessels (whose MD5 bucket matches the split) sailing east at 10 kn,
+    30 + 30 points of 20 s, origin at the last history point, as in the dataset card."""
+    import envship_inspect as E
+    step = 10 * E.KN * E.DT_S
+    ids = {sp: [m for m in range(100, 400) if E.stable_split(m) == sp][:2] for sp in E.SPLITS}
+    for sp, ms in ids.items():
+        rows = []
+        for i, m in enumerate(ms):
+            end = pd.Timestamp("2025-03-02T10:00:00Z") + pd.Timedelta(hours=i)
+            rows.append({"sample_id": f"{m}_{i}", "mmsi": m, "split": sp,
+                         "hist_end_ts": end.isoformat(), "pred_end_ts": (end + pd.Timedelta(minutes=10)).isoformat(),
+                         "hist_x_json": json.dumps(list(step * np.arange(-29, 1))), "hist_y_json": json.dumps([0.0] * 30),
+                         "fut_x_json": json.dumps(list(step * np.arange(1, 31))), "fut_y_json": json.dumps([0.0] * 30),
+                         "hist_sog_json": json.dumps([10.0] * 30), "hist_cog_sin_json": json.dumps([1.0] * 30),
+                         "hist_cog_cos_json": json.dumps([0.0] * 30)})
+        (d / "noaa" / sp).mkdir(parents=True)
+        pd.DataFrame(rows).to_csv(d / "noaa" / sp / "part-000.csv.gz", index=False)
+    return ids
+
+
+def test_envship_inspect_geometry_baselines_and_split():
+    """envship_inspect: on straight east-bound tracks Dead Reckoning and CV (EnvShip formulas) are exact; the frame
+    checks see the anchor at the origin, a 20 s step, no rotation and 10 min between hist and pred end; the MD5
+    split rule of EnvShip agrees; no position columns and no vessel shared between splits."""
+    import envship_inspect as E
+    d = Path(tempfile.mkdtemp())
+    try:
+        _envship_root(d)
+        r = E.main(["--root", str(d), "--sources", "noaa", "--out", str(d / "out.json")])
+        s = r["sources"]["noaa"]
+        for sp in E.SPLITS:
+            g = s["splits"][sp]
+            assert g["dead_reckoning"] == (0.0, 0.0) and g["cv_w5"] == (0.0, 0.0) and g["split_hash_agree"] == 1.0
+            geo = g["geometry"]
+            assert geo["T_hist"] == geo["T_fut"] == 30 and geo["anchor_max_abs_m"] == 0.0
+            assert geo["step_over_sog_median"] == 1.0 and geo["bearing_vs_cog_median_deg"] == 0.0
+            assert geo["pred_minus_hist_end_s"] == {"600": 2}
+        assert s["position_columns"] == [] and set(s["mmsi_overlap_between_splits"].values()) == {0}
+        assert np.isclose(E.ade_fde(np.zeros((1, 30, 2)), np.ones((1, 30, 2)))[0], np.sqrt(2), atol=0.01)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_envship_overlap_with_our_build():
+    """overlap(): EnvShip windows of a vessel that is also in our build, counted by both splits, and inside the
+    vessel's time span in our build only when hist_end falls between its first t_start and last t_end."""
+    import envship_inspect as E
+    d = Path(tempfile.mkdtemp())
+    try:
+        _days_build(d)
+        ours = E.our_vessels(str(d))
+        v = ours.loc[9]
+        t_in = pd.Timestamp(int(v["t0"]) + 5, unit="m", tz="UTC")
+        t_out = pd.Timestamp(int(v["t1"]) + 60, unit="m", tz="UTC")
+        es = pd.DataFrame({"mmsi": [9, 9, 777], "split": ["test", "test", "test"],
+                           "hist_end_ts": [t_in.isoformat(), t_out.isoformat(), t_in.isoformat()]})
+        o = E.overlap(es, ours)
+        assert o == {f"envship_test/ours_{v['split']}": {"vessels": 1, "windows": 2, "windows_in_our_span": 1}}, o
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 if __name__ == "__main__":
     k = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else ""
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f) and k in n]
