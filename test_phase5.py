@@ -767,7 +767,8 @@ def _land_judge_files(d):
     """phase5_land (m5lf_) and phase5_agree (m5a_) results, 3 seeds, for the in-domain region A and the transfer
     regions B and D, and the reference files (fde_final_s<seed>). Windows 0–99 have no neighbour. The arm beats the
     final by 50 m on covered windows; on uncovered ones it equals it (A, B) or is 20 m worse (D). The agree model
-    equals the arm on covered windows. Shuffled memory: g 0.1 (B), 0.4 (D)."""
+    equals the arm on covered windows and is 30 m worse on uncovered ones. Shuffled memory: g 0.1 (B), 0.4 (D).
+    Per-window g on covered windows: arm 0.4, agree 0.6; gate-off runs: arm 300 m, agree 350 m."""
     rng = np.random.default_rng(0)
     for sub in ("m", "a", "ref"):
         (d / sub).mkdir()
@@ -776,7 +777,9 @@ def _land_judge_files(d):
 
     def write(sub, prefix, reg, s, fde, extra="", args=None, gate=0.5, fde_h=None):
         tag = f"{prefix}_A_{reg}_vessel_val_s{s}{extra}"
+        gw = 0.0 if extra == "_gateoff" else (0.4 if prefix == "m5lf" else 0.6)
         pd.DataFrame({"window_id": np.arange(n + 1), "headline": [1] * n + [0], "fde": list(fde) + [0.0],
+                      "g": list(np.where(unc, 0.0, gw)) + [0.0],
                       "n_nb": list(np.where(unc, 0, 3)) + [0]}).to_parquet(d / sub / f"{tag}_windows.parquet", index=False)
         (d / sub / f"{tag}.json").write_text(json.dumps({
             "tag": tag, "eval": {"build": f"dataset/{reg}", "split": "val"},
@@ -794,8 +797,9 @@ def _land_judge_files(d):
             write("m", "m5lf", reg, s, fde)
             write("a", "m5a", reg, s, fde + np.where(unc, 30.0, 0.0))
             if reg != "A":
-                write("m", "m5lf", reg, s, fde, "_shufmem", {"shuffle_memory": True}, 0.1 if reg == "B" else 0.4, 470.0)
-                write("m", "m5lf", reg, s, fde, "_gateoff", {"gate_off": True}, 0.0, 460.0)
+                for sub, pre, off in (("m", "m5lf", 300.0), ("a", "m5a", 350.0)):
+                    write(sub, pre, reg, s, fde, "_shufmem", {"shuffle_memory": True}, 0.1 if reg == "B" else 0.4, 470.0)
+                    write(sub, pre, reg, s, np.full(n, off), "_gateoff", {"gate_off": True}, 0.0, 460.0)
 
 
 def test_land_judge_criteria():
@@ -814,6 +818,31 @@ def test_land_judge_criteria():
         assert b["shuffled"] == {"g_covered": 0.1, "fde": 470.0, "gate_off_fde": 460.0, "ratio": 1.022}
         assert r["K3"] and r["K5"] and not r["K4"] and not r["K2"] and not r["pass"] and r["n_regions"] == 3
         assert json.loads((d / "m" / "judge_m5lf.json").read_text(encoding="utf-8"))["pass"] is False
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_land_switch_and_diag():
+    """--judge --switch: the agree results on windows with a neighbour, the final's same seed on the others (agree
+    is 30 m worse there, the switch is not); K2 from agree's own shuffled / gate-off runs. --diag: on covered
+    windows, mean g, FDE and physics-only FDE of the arm against agree, also by bins of agree's g."""
+    import phase5_land as L
+    d = Path(tempfile.mkdtemp())
+    try:
+        _land_judge_files(d)
+        agree = str(d / "a" / "m5a_*.json")
+        r = L.main(["--judge", agree, "--switch", "--agree", agree, "--ref_dir", str(d / "ref")])
+        b, dd = r["regions"]["B"], r["regions"]["D"]
+        assert abs(b["uncovered_minus_final"]) < 1e-9 and abs(dd["uncovered_minus_final"]) < 1e-9
+        assert b["covered_minus_agree"] == 0 and b["K3"] and b["K4"] and b["K5"] and b["K2"] and not dd["K2"]
+        assert (d / "a" / "judge_switch.json").exists()
+        plain = L.main(["--judge", agree, "--agree", agree, "--ref_dir", str(d / "ref")])
+        assert abs(plain["regions"]["B"]["uncovered_minus_final"] - 30.0) < 1.5, "χωρίς --switch: το agree ως έχει"
+        g = L.main(["--diag", str(d / "m" / "m5lf_*.json"), "--agree", agree])
+        assert set(g) == {"A", "B", "D"} and g["B"]["n_covered"] == 300
+        assert (g["B"]["g_arm"], g["B"]["g_agree"], g["B"]["physics_arm"], g["B"]["physics_agree"]) == (0.4, 0.6, 300.0, 350.0)
+        assert g["B"]["fde_arm"] == g["B"]["fde_agree"] and list(g["B"]["by_g_agree"]) == ["(0.5, 0.7]"]
+        assert "physics_arm" not in g["A"] and (d / "m" / "diag_m5lf.json").exists()
     finally:
         shutil.rmtree(d, ignore_errors=True)
 

@@ -11,6 +11,8 @@ phase5_land.py — παραλλαγή του phase5_agree.py (spec §12.17): ο 
   πεδίο       stageD του train build· σε άλλο build αξιολόγησης χρειάζεται --eval_field_dir (π.χ. stageD_hab:
               συνήθεια από το train της περιοχής, Φάση 4). Χωρίς αυτό σταματά (συνήθεια 0 = εκτός εκπαίδευσης, §12.9).
   κρίση       --judge "<JSON του σκέλους>" --agree "<JSON του phase5_agree>" --ref_dir <ceiling parquet>: K2–K5
+              --judge "<JSON του phase5_agree>" --switch: διακόπτης κάλυψης (agree με γείτονα, τελικό Φ3 χωρίς, §12.18)
+  διάγνωση    --diag "<JSON του σκέλους>": πύλη, σφάλμα και μόνο φυσική στα καλυμμένα, έναντι του agree (§12.18)
 
     python phase5_land.py --train_build dataset/socal_2025-03_b19c45d7 --seed 0
     python phase5_land.py --train_build dataset/socal_2025-03_b19c45d7 --seed 0 \\
@@ -36,7 +38,7 @@ import phase5 as P5
 import phase5_agree as A
 import phase5_ceiling as C
 
-VERSION = "phase5-land-v0.1"
+VERSION = "phase5-land-v0.2"        # v0.2: --judge --switch, --diag (spec §12.18); model unchanged
 CHANNELS = ["habit", "land"]        # the Phase 3 final (spec §12.9), sorted as phase3.main stores them
 FIELD_DIR = "stageD"
 OUT_DIR = "reports/phase5_land"
@@ -116,9 +118,12 @@ def _fde(files, seeds, name):
     return out
 
 
-def judge(pattern, agree_pattern, ref_dir, max_uncovered_m=5.0, max_covered_rel=0.01, max_g=0.25, max_ratio=1.05):
+def judge(pattern, agree_pattern, ref_dir, max_uncovered_m=5.0, max_covered_rel=0.01, max_g=0.25, max_ratio=1.05,
+          switch=False):
     """Spec §12.17: K3 (beats the Phase 3 final, paired seed s with seed s, z < −3 and vessel CI < 0), K4 (uncovered
-    windows: ≤ +5 m vs the final), K5 (covered windows: ≤ +1% vs phase5_agree), K2 (transfer regions, as §12.15)."""
+    windows: ≤ +5 m vs the final), K5 (covered windows: ≤ +1% vs phase5_agree), K2 (transfer regions, as §12.15).
+    switch (§12.18): the arm is phase5_agree on windows with a neighbour and the Phase 3 final (same seed) on the
+    others; pattern = the phase5_agree results (their shuffled / gate-off runs give K2)."""
     runs, agree = _runs(pattern), _runs(agree_pattern)
     out = {"regions": {}}
     for reg, v in sorted(runs.items()):
@@ -133,9 +138,12 @@ def judge(pattern, agree_pattern, ref_dir, max_uncovered_m=5.0, max_covered_rel=
             df = df.merge(_fde(agree[reg]["main"], sa, "a"), on="window_id", how="inner", validate="one_to_one")
         if len(df) != len(ref):
             raise AssertionError(f"{reg}: {len(ref) - len(df)} παράθυρα αναφοράς χωρίς πρόβλεψη")
+        cov = df[f"nb_l_s{seeds[0]}"].to_numpy() > 0
+        if switch:
+            for s in seeds:
+                df[f"l_s{s}"] = np.where(cov, df[f"l_s{s}"], df[f"fde_final_s{s}"])
         L = df[[f"l_s{s}" for s in seeds]].to_numpy()
         F = df[[f"fde_final_s{s}" for s in seeds]].to_numpy()
-        cov = df[f"nb_l_s{seeds[0]}"].to_numpy() > 0
         d = L.mean(0) - F.mean(0)
         se = float(np.std(d, ddof=1) / np.sqrt(len(d))) if len(d) > 1 else float("nan")
         z = float(d.mean() / se) if se > 0 else None
@@ -183,7 +191,56 @@ def judge(pattern, agree_pattern, ref_dir, max_uncovered_m=5.0, max_covered_rel=
     out["pass"] = out["K2"] and out["K3"] and out["K4"] and out["K5"]
     print(f"JUDGE σύνολο ({out['n_regions']} περιοχές, μέσο FDE {out['mean_fde']}): K2 {out['K2']} K3 {out['K3']} "
           f"K4 {out['K4']} K5 {out['K5']} → {'ΠΕΡΝΑ' if out['pass'] else 'ΔΕΝ ΠΕΡΝΑ'}")
-    dst = Path(pattern).parent / f"judge_{Path(pattern).name.split('_')[0]}.json"
+    dst = Path(pattern).parent / f"judge_{'switch' if switch else Path(pattern).name.split('_')[0]}.json"
+    dst.write_text(json.dumps(out, indent=2, ensure_ascii=False), encoding="utf-8")
+    return out
+
+
+def _cols(files, seeds, name, cols=("fde", "g")):
+    """Per window (headline), the mean over seeds of each column, and n_nb."""
+    ws = [pd.read_parquet(files[s][1]) for s in seeds]
+    ws = [w[w["headline"] == 1].set_index("window_id") for w in ws]
+    out = pd.DataFrame({f"{c}_{name}": pd.concat([w[c] for w in ws], axis=1).mean(1) for c in cols})
+    out[f"nb_{name}"] = ws[0]["n_nb"]
+    return out
+
+
+def diag(pattern, agree_pattern):
+    """Spec §12.18, 1β: on the covered windows of every region, gate and error of the arm against phase5_agree,
+    overall and by bins of agree's g, and the physics branch alone (gate-off runs)."""
+    runs, agree = _runs(pattern), _runs(agree_pattern)
+    bins = [-0.01, 0.1, 0.3, 0.5, 0.7, 1.01]
+    out = {}
+    for reg, v in sorted(runs.items()):
+        av = agree.get(reg, {})
+        seeds = sorted(set(v.get("main", {})) & set(av.get("main", {})))
+        if not seeds:
+            continue
+        df = _cols(v["main"], seeds, "l").join(_cols(av["main"], seeds, "a"), how="inner")
+        so = sorted(set(v.get("off", {})) & set(av.get("off", {})))
+        if so:
+            df = df.join(_cols(v["off"], so, "l_off", ("fde",)).drop(columns="nb_l_off"), how="inner")
+            df = df.join(_cols(av["off"], so, "a_off", ("fde",)).drop(columns="nb_a_off"), how="inner")
+        c = df[df["nb_l"] > 0]
+        r = {"n_covered": int(len(c)), "g_arm": round(float(c["g_l"].mean()), 3), "g_agree": round(float(c["g_a"].mean()), 3),
+             "fde_arm": round(float(c["fde_l"].mean()), 1), "fde_agree": round(float(c["fde_a"].mean()), 1)}
+        if so:
+            r["physics_arm"] = round(float(c["fde_l_off"].mean()), 1)
+            r["physics_agree"] = round(float(c["fde_a_off"].mean()), 1)
+        print(f"DIAG {reg} καλυμμένα n={r['n_covered']:,}: g σκέλος {r['g_arm']} / agree {r['g_agree']} | FDE σκέλος "
+              f"{r['fde_arm']} / agree {r['fde_agree']} | μόνο φυσική: σκέλος {r.get('physics_arm')} / agree {r.get('physics_agree')}")
+        r["by_g_agree"] = {}
+        for k, b in c.groupby(pd.cut(c["g_a"], bins).astype(str)):
+            r["by_g_agree"][k] = {"n": int(len(b)), "g_arm": round(float(b["g_l"].mean()), 3),
+                                  "fde_arm": round(float(b["fde_l"].mean()), 1), "fde_agree": round(float(b["fde_a"].mean()), 1)}
+            if so:
+                r["by_g_agree"][k]["physics_arm"] = round(float(b["fde_l_off"].mean()), 1)
+                r["by_g_agree"][k]["physics_agree"] = round(float(b["fde_a_off"].mean()), 1)
+            x = r["by_g_agree"][k]
+            print(f"DIAG {reg}   g_agree {k:<12} n={x['n']:>7,} g σκέλος {x['g_arm']:.2f} | FDE σκέλος {x['fde_arm']:7.1f} "
+                  f"/ agree {x['fde_agree']:7.1f} | φυσική σκέλος {x.get('physics_arm')} / agree {x.get('physics_agree')}")
+        out[reg] = r
+    dst = Path(pattern).parent / f"diag_{Path(pattern).name.split('_')[0]}.json"
     dst.write_text(json.dumps(out, indent=2, ensure_ascii=False), encoding="utf-8")
     return out
 
@@ -197,9 +254,13 @@ def main(argv=None):
     own.add_argument("--judge", default=None)
     own.add_argument("--agree", default="reports/phase5_agree/m5a_*.json")
     own.add_argument("--ref_dir", default="reports/phase5")
+    own.add_argument("--switch", action="store_true", help="με --judge: σκέλος = agree με γείτονα, τελικό Φ3 χωρίς (§12.18)")
+    own.add_argument("--diag", default=None, help="JSON pattern σκέλους: πύλη και σφάλμα στα καλυμμένα έναντι του agree (§12.18)")
     o, rest = own.parse_known_args(argv)
+    if o.diag:
+        return diag(o.diag, o.agree)
     if o.judge:
-        return judge(o.judge, o.agree, o.ref_dir)
+        return judge(o.judge, o.agree, o.ref_dir, switch=o.switch)
     p5 = argparse.ArgumentParser(add_help=False)
     for k in ("--train_build", "--eval_build", "--load_model"):
         p5.add_argument(k, default=None)
