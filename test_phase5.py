@@ -847,6 +847,48 @@ def test_land_switch_and_diag():
         shutil.rmtree(d, ignore_errors=True)
 
 
+def test_tier2_ceiling_covers_a_parallel_lane():
+    """phase5_tier2: val vessel 9 sails the train lane ~550 m to the north two days later (no first-tier neighbour,
+    > 250 m), val vessel 10 is far away (none in either tier). The second tier (1 km) finds neighbours for vessel 9
+    only; T1/T2 and the per-tier numbers follow from the per-window file; --gate needs 3 of 4 regions."""
+    import phase5_tier2 as T
+    d = Path(tempfile.mkdtemp())
+    try:
+        tracks = [_bend(m, 32.999 + 0.0002 * m) for m in (1, 2, 3)] + [_bend(8, 32.9993), _bend(9, 33.0045),
+                                                                        _track(10, 60, lat0=34.0)]
+        tracks[3]["t"] = tracks[3]["t"] + pd.Timedelta(days=1)
+        tracks[4]["t"] = tracks[4]["t"] + pd.Timedelta(days=2)
+        _build(d, tracks, n_train=8)
+        w = pd.read_csv(d / "stageB" / "windows.csv.gz")
+        w["headline"] = 1
+        w["tier_cv"] = np.where(w["mmsi"] == 9, "hard", "easy")
+        w.to_csv(d / "stageB" / "windows.csv.gz", index=False)
+        D.main([str(d), "--skip_land"])
+        r = C.main(["--build", str(d), "--memory_gap_h", "24", "--out_dir", str(d / "ref")])
+        ref = pd.read_parquet(d / "ref" / f"{r['tag']}.parquet")
+        ref["fde_final"] = ref["fde_cv"]
+        ref.to_parquet(d / "ref" / f"{r['tag']}.parquet", index=False)
+        res = T.main(["--build", str(d), "--ref_dir", str(d / "ref"), "--out_dir", str(d / "out")])
+        df = pd.read_parquet(d / "out" / f"tier2_{d.name}.parquet").merge(
+            LD._read_tab(d / "stageB" / "windows.parquet")[["window_id", "mmsi"]], on="window_id", suffixes=("", "_w"))
+        v9, v10 = df[df["mmsi"] == 9], df[df["mmsi"] == 10]
+        assert len(v9) and (v9["n_nb"] == 0).all() and (v9["n_nb2"] > 0).any() and (v10["n_nb2"] == 0).all()
+        unc = df["n_nb"] == 0
+        new = unc & (df["n_nb2"] > 0)
+        c = res["criteria"]
+        assert np.isclose(c["new_of_uncovered"], round(new.sum() / unc.sum(), 4)) and c["T1"] == (new.sum() / unc.sum() >= T.MIN_NEW)
+        h = new & (df["tier_cv"] == "hard")
+        assert c["T2"] == (df.loc[h, "fde_knn2_best"].mean() <= T.BEST_RATIO * df.loc[h, "fde_final"].mean())
+        assert c["by_tier_new"]["hard"]["n"] == int(h.sum()) > 0 and np.isnan(df.loc[~(df["n_nb2"] > 0), "fde_knn2_best"]).all()
+        for i, ok in enumerate((True, True, True, False)):
+            (d / "g").mkdir(exist_ok=True)
+            (d / "g" / f"tier2_{i}.json").write_text(json.dumps({"criteria": {"T1": ok, "T2": True}}), encoding="utf-8")
+        assert T.main(["--gate", str(d / "g" / "tier2_*.json")]) == {"regions_ok": 3, "of": 4, "pass": True}
+        _refused(T.main, ["--build", str(d), "--split", "test"], "val")
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def _envship_root(d):
     """Synthetic EnvShip Track A: per split two vessels (whose MD5 bucket matches the split) sailing east at 10 kn,
     30 + 30 points of 20 s, origin at the last history point, as in the dataset card."""
