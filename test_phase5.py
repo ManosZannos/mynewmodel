@@ -889,6 +889,64 @@ def test_tier2_ceiling_covers_a_parallel_lane():
         shutil.rmtree(d, ignore_errors=True)
 
 
+def test_aggregate_median_and_mode():
+    """phase5_aggregate: the geometric median of collinear points is their 1-D median; mode = mean of the cluster
+    around the densest end point (3 neighbours near (1000, 0) beat 2 near (0, 800)), ties go to the best-ranked
+    neighbour; chunking does not change the result; a query without neighbours stays at 0."""
+    import phase5_aggregate as G
+    P = LD.PRED
+
+    def traj(end):
+        return np.linspace(0, 1, P + 1)[1:, None] * np.asarray(end, float)[None, :]
+    b = np.stack([traj(e) for e in ([0, 0], [10, 0], [100, 0],                                  # query 0
+                                    [0, 800], [1000, 0], [1010, 0], [0, 820], [990, 5],         # query 1
+                                    [0, 500], [600, 0])])                                       # query 2 (tie)
+    qi = np.array([0, 0, 0, 1, 1, 1, 1, 1, 2, 2])
+    med = G.agg_median(b, qi, 4)
+    assert np.allclose(med[0, -1], [10, 0], atol=0.5), med[0, -1]
+    for chunk in (20_000, 1):
+        mo = G.agg_mode(b, qi, 4, chunk=chunk)
+        assert np.allclose(mo[1, -1], [1000, 5 / 3], atol=1e-6), mo[1, -1]
+        assert np.allclose(mo[2, -1], [0, 500]) and np.allclose(mo[3], 0)
+    assert np.allclose(G.agg_mean(b, qi, 4)[0, -1], [110 / 3, 0])
+
+
+def test_aggregate_run_mean_is_knn_mean_and_gate():
+    """End to end: the mean aggregate equals phase5_ceiling's knn_mean (G = 24 h) window by window; windows without
+    a neighbour fall back to the CV in every aggregate; the criterion needs −5% and a vessel CI below 0; --gate
+    needs one alternative in 3 of 4 regions; test splits are refused."""
+    import phase5_aggregate as G
+    d = Path(tempfile.mkdtemp())
+    try:
+        _stageF(d)
+        w = pd.read_csv(d / "stageB" / "windows.csv.gz")
+        w["headline"] = 1
+        w.to_csv(d / "stageB" / "windows.csv.gz", index=False)
+        r = C.main(["--build", str(d), "--memory_gap_h", "24", "--out_dir", str(d / "ref")])
+        ref = pd.read_parquet(d / "ref" / f"{r['tag']}.parquet")
+        res = G.main(["--build", str(d), "--out_dir", str(d / "out")])
+        df = pd.read_parquet(d / "out" / f"aggregate_{d.name}.parquet").merge(ref, on="window_id", suffixes=("", "_ref"))
+        assert len(df) == len(ref) and np.allclose(df["fde_mean"], df["fde_knn_mean"], atol=1e-6)
+        assert (df["n_nb"] == df["n_nb_ref"]).all() and (df["n_nb"] > 0).any() and (df["n_nb"] == 0).any()
+        u = df[df["n_nb"] == 0]
+        assert np.allclose(u["fde_median"], u["fde_cv"], atol=1e-6) and np.allclose(u["fde_mode"], u["fde_cv"], atol=1e-6)
+        assert set(res["criteria"]) >= {"median", "mode", "fde_mean", "fde_best"}
+        n = 200
+        syn = pd.DataFrame({"mmsi": np.arange(n) % 20, "tier_cv": "hard", "n_nb": 3, "fde_mean": 500.0, "ade_mean": 200.0,
+                            "fde_median": 450.0 + np.random.default_rng(0).normal(0, 5, n), "ade_median": 190.0,
+                            "fde_mode": 490.0, "ade_mode": 200.0, "fde_best": 100.0})
+        j = G.judge_region(syn)
+        assert j["median"]["pass"] and not j["mode"]["pass"] and j["mode"]["rel"] == -0.02
+        (d / "g").mkdir()
+        for i, (m1, m2) in enumerate(((True, False), (True, False), (True, True), (False, True))):
+            (d / "g" / f"aggregate_{i}.json").write_text(json.dumps({"criteria": {"median": {"pass": m1}, "mode": {"pass": m2}}}),
+                                                         encoding="utf-8")
+        assert G.main(["--gate", str(d / "g" / "aggregate_*.json")]) == {"regions_pass": {"median": 3, "mode": 2}, "of": 4, "pass": True}
+        _refused(G.main, ["--build", str(d), "--split", "test"], "val")
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def _envship_root(d):
     """Synthetic EnvShip Track A: per split two vessels (whose MD5 bucket matches the split) sailing east at 10 kn,
     30 + 30 points of 20 s, origin at the last history point, as in the dataset card."""
