@@ -77,10 +77,14 @@ def make_model(arch, pred=LD.PRED):
             se = ((npast - qp[:, None]) ** 2).sum(-1)
             return torch.sqrt((se * ok).sum(-1) / ok.sum(-1).clamp(min=1))
 
+        def physics(self, h, c):
+            """Physics branch from the trajectory encoding (a variant with its own context overrides this)."""
+            return self.phys.head(h).view(len(h), pred, 2)
+
         def parts(self, x, c):
             B = len(x)
             h = self.encode(x)
-            phys = self.phys.head(h).view(B, pred, 2)
+            phys = self.physics(h, c)
             nb = c[:, :k].long()
             ratio = c[:, k:2 * k]
             f = c[:, 2 * k:5 * k].view(B, 3, k).transpose(1, 2)

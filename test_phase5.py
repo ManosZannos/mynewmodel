@@ -670,6 +670,154 @@ def test_torch_agree_corrupts_training_windows_only():
         shutil.rmtree(d, ignore_errors=True)
 
 
+def _land_ckpt(d, seed=0, channels=None):
+    """A phase3.py checkpoint (hidden 16) with the Phase 3 final architecture (or other channels) and a non-zero
+    head, so that it is not the CV."""
+    import torch
+    import phase3 as P3
+    import phase5_land as L
+    ch = channels or L.CHANNELS
+    cols = pd.read_parquet(d / "stageD" / "field.parquet").columns
+    arch = {"encoder": "tcn", "hidden": 16, "no_cv": False, "no_rotate": False, "channels": ch, "shuffle_train": False,
+            "loss": "huber", "field_dir": "stageD", "n_ctx": len(P3.field_columns(ch, cols))}
+    torch.manual_seed(seed)
+    net = P3.make_net(arch)
+    torch.nn.init.normal_(net.head[-1].weight, std=0.05)
+    path = d / f"final_{'+'.join(ch)}_s{seed}.pt"
+    P3.save_checkpoint(path, net, arch, {"seed": seed})
+    return path, net, arch
+
+
+def _refused(fn, argv, text):
+    try:
+        fn(argv)
+    except SystemExit as e:
+        assert text in str(e), str(e)
+    else:
+        raise AssertionError(argv)
+
+
+def test_torch_land_frozen_physics_is_phase3_final():
+    """phase5_land arm (β): the physics branch is the phase3.py checkpoint and training leaves it unchanged; with
+    --gate_off the per-window FDE is exactly that checkpoint's. Refused: a checkpoint of another seed or another
+    architecture, --physics_from with --load_model, another evaluation build without --eval_field_dir."""
+    import torch
+    import phase3 as P3
+    import phase5_land as L
+    d = Path(tempfile.mkdtemp())
+    try:
+        _train_build(d, pd.Timedelta(days=2))
+        path, net, arch = _land_ckpt(d)
+        base = ["--train_build", str(d), "--hidden", "16", "--epochs", "1", "--out_dir", str(d / "out")]
+        r = L.main(base + ["--physics_from", str(path)])
+        assert r["tag"].startswith("m5lf_") and r["versions"]["model"] == L.VERSION and r["land"]["frozen_physics"]
+        ck = torch.load(r["model_path"], map_location="cpu")
+        assert ck["arch"]["physics_from"] == str(path) and ck["arch"]["n_ctx"] == arch["n_ctx"]
+        assert all(torch.equal(ck["state"][f"phys.{k}"], v) for k, v in net.state_dict().items()), "παγωμένος κλάδος"
+        rg = L.main(["--train_build", str(d), "--load_model", r["model_path"], "--gate_off", "--out_dir", str(d / "out")])
+        w = pd.read_parquet(d / "out" / f"{rg['tag']}_windows.parquet")
+        ev = LD.load_split(str(d), "vessel", "val", x=LD.load_rows(str(d), C.BL.shore_dir_of(str(d))))
+        c = P3.load_field(d / "stageD" / "field.parquet", ev["meta"]["window_id"].to_numpy(), arch["channels"])
+        pv = P3.prepare(ev, True, c)
+        fde = C.BL.errors(P3.predict(P3.net_fn(net, "cpu"), pv), ev["fut"])[1]
+        assert np.allclose(w["fde"].to_numpy(), fde, atol=1e-3), np.abs(w["fde"].to_numpy() - fde).max()
+        assert not np.allclose(fde, C.BL.errors(pv["cv"], ev["fut"])[1], atol=1.0), "το checkpoint δεν είναι το CV"
+        _refused(L.main, base + ["--seed", "1", "--physics_from", str(path)], "seed")
+        other, _, _ = _land_ckpt(d, channels=["land"])
+        _refused(L.main, base + ["--physics_from", str(other)], "Φάσης 3")
+        _refused(L.main, ["--train_build", str(d), "--load_model", r["model_path"], "--physics_from", str(path)], "--load_model")
+        _refused(L.main, ["--train_build", str(d), "--load_model", r["model_path"], "--eval_build", str(d / "x")], "--eval_field_dir")
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_torch_land_joint_physics_sees_the_field():
+    """phase5_land arm (α): the context is phase5_agree's followed by the field columns; the physics branch is
+    trained and depends on them, while memory and gate do not; the checkpoint records channels and n_ctx."""
+    import torch
+    import phase5_agree as A
+    import phase5_land as L
+    d = Path(tempfile.mkdtemp())
+    try:
+        _train_build(d, pd.Timedelta(days=2))
+        r = L.main(["--train_build", str(d), "--hidden", "16", "--epochs", "1", "--out_dir", str(d / "out")])
+        assert r["tag"].startswith("m5l_") and not r["land"]["frozen_physics"] and r["land"]["eval_field_dir"] == "stageD"
+        ck = torch.load(r["model_path"], map_location="cpu")
+        arch, n = ck["arch"], ck["arch"]["n_ctx"]
+        assert arch["channels"] == ["habit", "land"] and n == L.n_ctx(str(d)) > 0 and arch["physics_from"] is None
+        model = L.make_model(arch)
+        model.load_state_dict(ck["state"])
+        model.set_bank(np.load(d / "stageF" / "bank.npz"))
+        assert all(q.requires_grad for q in model.phys.parameters())
+        ev = LD.load_split(str(d), "vessel", "val", x=LD.load_rows(str(d), C.BL.shore_dir_of(str(d))))
+        p = C.P3.prepare(ev)
+        c = L.context_for(str(d), "stageD", n)(str(d), ev, p, "stageF")
+        assert np.array_equal(c[:, :-n], A.memory_context(str(d), ev, p, "stageF"))
+        c2 = c.copy()
+        c2[:, -n:] = np.random.default_rng(0).random((len(c), n))
+        with torch.no_grad():
+            x = torch.from_numpy(p["x"])
+            (ph1, m1, g1), (ph2, m2, g2) = model.parts(x, torch.from_numpy(c)), model.parts(x, torch.from_numpy(c2))
+        assert not torch.allclose(ph1, ph2) and torch.equal(m1, m2) and torch.equal(g1, g2)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def _land_judge_files(d):
+    """phase5_land (m5lf_) and phase5_agree (m5a_) results, 3 seeds, for the in-domain region A and the transfer
+    regions B and D, and the reference files (fde_final_s<seed>). Windows 0–99 have no neighbour. The arm beats the
+    final by 50 m on covered windows; on uncovered ones it equals it (A, B) or is 20 m worse (D). The agree model
+    equals the arm on covered windows. Shuffled memory: g 0.1 (B), 0.4 (D)."""
+    rng = np.random.default_rng(0)
+    for sub in ("m", "a", "ref"):
+        (d / sub).mkdir()
+    n = 400
+    unc = np.arange(n) < 100
+
+    def write(sub, prefix, reg, s, fde, extra="", args=None, gate=0.5, fde_h=None):
+        tag = f"{prefix}_A_{reg}_vessel_val_s{s}{extra}"
+        pd.DataFrame({"window_id": np.arange(n + 1), "headline": [1] * n + [0], "fde": list(fde) + [0.0],
+                      "n_nb": list(np.where(unc, 0, 3)) + [0]}).to_parquet(d / sub / f"{tag}_windows.parquet", index=False)
+        (d / sub / f"{tag}.json").write_text(json.dumps({
+            "tag": tag, "eval": {"build": f"dataset/{reg}", "split": "val"},
+            "args": {"train_build": "dataset/A", "seed": s, "shuffle_memory": False, "gate_off": False, **(args or {})},
+            "gate": {"headline": {"g_mean_covered": gate}},
+            "metrics": {"headline": {"FDE": float(np.mean(fde)) if fde_h is None else fde_h}}}), encoding="utf-8")
+
+    for reg, worse in (("A", 0.0), ("B", 0.0), ("D", 20.0)):
+        ref = pd.DataFrame({"window_id": np.arange(n), "mmsi": np.arange(n) % 40})
+        for s in range(3):
+            ref[f"fde_final_s{s}"] = 500.0 + rng.normal(0, 5, n) + s
+        ref.to_parquet(d / "ref" / f"ceiling_{reg}_vessel_val_gap24h.parquet", index=False)
+        for s in range(3):
+            fde = ref[f"fde_final_s{s}"].to_numpy() + np.where(unc, worse, -50.0) + rng.normal(0, 3, n)
+            write("m", "m5lf", reg, s, fde)
+            write("a", "m5a", reg, s, fde + np.where(unc, 30.0, 0.0))
+            if reg != "A":
+                write("m", "m5lf", reg, s, fde, "_shufmem", {"shuffle_memory": True}, 0.1 if reg == "B" else 0.4, 470.0)
+                write("m", "m5lf", reg, s, fde, "_gateoff", {"gate_off": True}, 0.0, 460.0)
+
+
+def test_land_judge_criteria():
+    """--judge: K3 paired seed s with the final's seed s (z and vessel CI), K4 on uncovered windows, K5 against
+    phase5_agree on covered windows, K2 from the shuffled / gate-off runs of the transfer regions only."""
+    import phase5_land as L
+    d = Path(tempfile.mkdtemp())
+    try:
+        _land_judge_files(d)
+        r = L.main(["--judge", str(d / "m" / "m5lf_*.json"), "--agree", str(d / "a" / "m5a_*.json"), "--ref_dir", str(d / "ref")])
+        a, b, dd = (r["regions"][k] for k in ("A", "B", "D"))
+        assert a["in_domain"] and "K2" not in a and b["seeds"] == [0, 1, 2] and b["n"] == 400 and b["coverage"] == 0.75
+        assert abs(b["vs_final"]["mean"] + 37.5) < 1.5 and b["vs_final"]["vessel_boot_ci95"][1] < 0
+        assert b["K3"] and b["K4"] and b["K5"] and b["K2"] and abs(b["covered_minus_agree"]) < 1e-6
+        assert abs(dd["uncovered_minus_final"] - 20.0) < 1.5 and not dd["K4"] and not dd["K2"] and dd["K3"]
+        assert b["shuffled"] == {"g_covered": 0.1, "fde": 470.0, "gate_off_fde": 460.0, "ratio": 1.022}
+        assert r["K3"] and r["K5"] and not r["K4"] and not r["K2"] and not r["pass"] and r["n_regions"] == 3
+        assert json.loads((d / "m" / "judge_m5lf.json").read_text(encoding="utf-8"))["pass"] is False
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def _envship_root(d):
     """Synthetic EnvShip Track A: per split two vessels (whose MD5 bucket matches the split) sailing east at 10 kn,
     30 + 30 points of 20 s, origin at the last history point, as in the dataset card."""
