@@ -1118,6 +1118,44 @@ def test_torch_envship_train_eval_and_judge():
         shutil.rmtree(d, ignore_errors=True)
 
 
+
+def test_envship_strata_as_their_metrics():
+    """Strata as EnvShip eval/metrics.py: prefix ADE over the first 9 / 18 points of 20 s; ADE per difficulty_tier
+    (reports/<split>_selected_metadata.csv) and scene_type (context/augmented); a window missing from a label file
+    is an error; --strata gives DR / CV per stratum without a model (allowed on test)."""
+    import envship_run as R
+    err = np.tile(np.arange(1.0, 31.0), (4, 1))
+    err[2:] += 10.0
+    lab = pd.DataFrame({"difficulty_tier": ["easy", "easy", "hard", "hard"],
+                        "scene_type": ["open_water", "harbor", "open_water", "open_water"]})
+    s = R.strata(err, lab)
+    assert s["ADE_3min"] == 10.0 and s["ADE_6min"] == 14.5
+    assert s["ADE_easy"] == 15.5 and s["ADE_hard"] == 25.5 and s["n_easy"] == 2
+    assert s["ADE_harbor"] == 15.5 and s["n_open_water"] == 3 and s["ADE_open_water"] == round((15.5 + 2 * 25.5) / 3, 2)
+    d = Path(tempfile.mkdtemp())
+    try:
+        ids, step = _envship_run_root(d)
+        ev = R.load(str(d), "noaa", "test")
+        sid = list(ev["meta"]["sample_id"])
+        (d / "noaa" / "reports").mkdir()
+        pd.DataFrame({"sample_id": sid[::-1], "difficulty_tier": ["hard", "easy"]}).to_csv(
+            d / "noaa" / "reports" / "test_selected_metadata.csv", index=False)
+        lab = R.labels(str(d), "noaa", "test", ev["meta"]["sample_id"])
+        assert list(lab.columns) == ["difficulty_tier"] and list(lab["difficulty_tier"]) == ["easy", "hard"]
+        r = R.main(["--root", str(d), "--source", "noaa", "--split", "test", "--strata", "--out_dir", str(d / "out")])
+        assert r["dead_reckoning"]["ADE"] == 0.0 and r["dead_reckoning"]["n_easy"] == 1 and r["labels"] == ["difficulty_tier"]
+        pd.DataFrame({"sample_id": sid[:1], "difficulty_tier": ["easy"]}).to_csv(
+            d / "noaa" / "reports" / "test_selected_metadata.csv", index=False)
+        try:
+            R.labels(str(d), "noaa", "test", ev["meta"]["sample_id"])
+        except AssertionError as e:
+            assert "λείπουν 1" in str(e)
+        else:
+            raise AssertionError("missing label accepted")
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 if __name__ == "__main__":
     k = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else ""
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f) and k in n]

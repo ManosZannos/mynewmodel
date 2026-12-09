@@ -12,11 +12,15 @@ envship_run.py — Φάση 5, βήμα 5β: M0 και μοντέλο μνήμη
   αξιολόγηση  πρόβλεψη στα λεπτά, γραμμική παρεμβολή στα 20 s (από το 0 στο t0), ADE/FDE όπως το eval/metrics.py
               τους· δίπλα Dead Reckoning, CV και το κόστος της παρεμβολής (το πραγματικό μέλλον από τα λεπτά)
   --judge     μνήμη − M0, ADE στα 20 s, ζευγαρωτά ανά seed, ανά πηγή (κριτήριο z < −3)
+  στρώματα    όπως το eval/metrics.py τους: prefix ADE 3 / 6 min, ADE ανά difficulty_tier
+              (reports/<split>_selected_metadata.csv) και scene_type (context/augmented/<split>/part-000.csv.gz)·
+              --strata: μόνο Dead Reckoning / CV ανά στρώμα (χωρίς μοντέλο, επιτρέπεται και στο test)
 
     python envship_run.py --source noaa --build_memory
     python envship_run.py --source noaa --model m0 --seed 0
     python envship_run.py --source noaa --model agree --seed 0
     python envship_run.py --judge "reports/envship/es_*_val_s?.json"
+    python envship_run.py --source dma --split test --strata
 """
 from __future__ import annotations
 
@@ -36,7 +40,7 @@ import loader as LD
 import phase3 as P3
 import phase5_ceiling as C
 
-VERSION = "envship-run-v0.1"
+VERSION = "envship-run-v0.2"      # v0.2: strata of EnvShip eval/metrics.py, --strata
 MIN = np.arange(2, 30, 3)               # 20 s indices of the minute points (−9 … 0 min; +1 … +10 min)
 M0_ARCH = {"encoder": "tcn", "hidden": 128, "no_cv": False, "no_rotate": False, "channels": [],
            "shuffle_train": False, "loss": "huber", "field_dir": None, "n_ctx": 0}
@@ -95,6 +99,51 @@ def to_20s(pred_min):
     t20 = np.arange(1, 31) / 3.0
     full = np.concatenate([np.zeros_like(pred_min[:, :1]), pred_min], axis=1)
     return np.stack([np.stack([np.interp(t20, tm, w[:, k]) for k in range(2)], -1) for w in full])
+
+
+def labels(root, src, split, sample_id):
+    """Strata labels of EnvShip's own evaluation (eval/dataset.py, eval/context_dataset.py): difficulty_tier from
+    reports/<split>_selected_metadata.csv, scene_type from context_v1/augmented (kept as <src>/context/augmented).
+    A missing file gives no column."""
+    lab = pd.DataFrame(index=pd.Index(np.asarray(sample_id), name="sample_id"))
+    for col, f in (("difficulty_tier", Path(root) / src / "reports" / f"{split}_selected_metadata.csv"),
+                   ("scene_type", Path(root) / src / "context" / "augmented" / split / "part-000.csv.gz")):
+        if f.exists():
+            s = pd.read_csv(f, usecols=["sample_id", col]).set_index("sample_id")[col]
+            miss = ~lab.index.isin(s.index)
+            if miss.any():
+                raise AssertionError(f"{f}: λείπουν {int(miss.sum())} παράθυρα")
+            lab[col] = s.loc[lab.index].to_numpy()
+    return lab
+
+
+def strata(err, lab):
+    """EnvShip eval/metrics.py: prefix ADE at 3 and 6 min (first 9 / 18 points of 20 s), ADE per tier and scene."""
+    out = {"ADE_3min": round(float(err[:, :9].mean()), 2), "ADE_6min": round(float(err[:, :18].mean()), 2)}
+    for col in ("difficulty_tier", "scene_type"):
+        if col in lab:
+            v = lab[col].astype(str).to_numpy()
+            for c in sorted(set(v)):
+                m = v == c
+                out[f"ADE_{c}"], out[f"n_{c}"] = round(float(err[m].mean()), 2), int(m.sum())
+    return out
+
+
+def reference_strata(root, src, split, out_dir):
+    """--strata: Dead Reckoning and CV per stratum (no model; a check of the labels against their Table 3)."""
+    ev = load(root, src, split)
+    lab = labels(root, src, split, ev["meta"]["sample_id"])
+    gt = ev["fut20"]
+    res = {"source": src, "split": split, "version": VERSION, "labels": list(lab.columns)}
+    for name, pred in (("dead_reckoning", E.dead_reckoning(ev["hist20"], ev["sog20"])),
+                       ("cv_w5", E.constant_velocity(ev["hist20"]))):
+        err = np.linalg.norm(pred - gt, axis=-1)
+        res[name] = {"ADE": round(float(err.mean()), 2), "FDE": round(float(err[:, -1].mean()), 2), **strata(err, lab)}
+        print(f"  [{src}/{split}] {name}: {res[name]}")
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / f"es_{src}_reference_{split}.json").write_text(json.dumps(res, indent=2), encoding="utf-8")
+    return res
 
 
 # ---------------------------------------------------------------------------
@@ -194,6 +243,7 @@ def main(argv=None):
     ap.add_argument("--source", default="noaa")
     ap.add_argument("--build_memory", action="store_true")
     ap.add_argument("--judge", default=None)
+    ap.add_argument("--strata", action="store_true", help="μόνο DR / CV ανά στρώμα του EnvShip (χωρίς μοντέλο)")
     ap.add_argument("--model", choices=("m0", "agree"), default="m0")
     ap.add_argument("--split", default="val")
     ap.add_argument("--load_model", default=None)
@@ -209,6 +259,8 @@ def main(argv=None):
         return build_memory(a.root, a.source)
     if a.judge:
         return judge(a.judge)
+    if a.strata:
+        return reference_strata(a.root, a.source, a.split, a.out_dir)
     if a.split != "val" and not a.load_model:
         sys.exit("η εκπαίδευση αξιολογεί μόνο σε val· το test θέλει --load_model (βήμα 5γ, χωριστό)")
     a.no_cv, a.loss = False, "huber"
@@ -274,6 +326,8 @@ def main(argv=None):
     gt = ev["fut20"]
     err = np.linalg.norm(pred - gt, axis=-1)
     res["metrics"] = {"n": int(len(gt)), "ADE": round(float(err.mean()), 2), "FDE": round(float(err[:, -1].mean()), 2)}
+    lab = labels(a.root, a.source, a.split, ev["meta"]["sample_id"])
+    res["strata"] = strata(err, lab)
     res["reference"] = {"dead_reckoning": E.ade_fde(E.dead_reckoning(ev["hist20"], ev["sog20"]), gt),
                         "cv_w5": E.ade_fde(E.constant_velocity(ev["hist20"]), gt),
                         "minute_grid_interp_cost": E.ade_fde(to_20s(ev["fut"].astype(np.float64)), gt)}
@@ -285,7 +339,8 @@ def main(argv=None):
           f"DR {res['reference']['dead_reckoning']} | CV5 {res['reference']['cv_w5']} | "
           f"κόστος πλέγματος {res['reference']['minute_grid_interp_cost']}" + (f" | πύλη {res['gate']}" if "gate" in res else ""))
     pd.DataFrame({"sample_id": ev["meta"]["sample_id"], "mmsi": ev["meta"]["mmsi"], "ade": err.mean(1),
-                  "fde": err[:, -1], "g": g, "n_nb": nnb}).to_parquet(out / f"{tag}_windows.parquet", index=False)
+                  "fde": err[:, -1], "g": g, "n_nb": nnb, **{c: lab[c].to_numpy() for c in lab.columns}}
+                 ).to_parquet(out / f"{tag}_windows.parquet", index=False)
     (out / f"{tag}.json").write_text(json.dumps(res, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
     print(f"[envship] → {out / (tag + '.json')}")
     return res
