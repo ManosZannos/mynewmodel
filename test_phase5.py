@@ -1247,6 +1247,47 @@ def test_envship_judge_e1_on_test():
         shutil.rmtree(d, ignore_errors=True)
 
 
+
+def test_paper_tables_from_result_files():
+    """paper_tables: T2 is mean ± std over the EnvShip test seeds against the published references (paper and the
+    authors' card); T4 takes the switch and its comparisons from phase5_final's per-window file (unseen set on sf);
+    the markdown writer needs no extra dependency."""
+    import paper_tables as PT
+    import phase5_final as F5
+    d = Path(tempfile.mkdtemp())
+    try:
+        for k, (m, a) in enumerate(((95.0, 80.0), (97.0, 82.0), (96.0, 84.0))):
+            for model, v in (("m0", m), ("agree", a)):
+                (d / f"es_noaa_{model}_test_s{k}.json").write_text(json.dumps(
+                    {"metrics": {"ADE": v, "FDE": 2 * v}, "reference": {"dead_reckoning": [103.65, 257.71]}}), encoding="utf-8")
+        t2 = PT.t2(str(d))
+        r = t2.iloc[0]
+        assert list(t2["source"]) == ["noaa"] and r["memory ADE"] == "82.00 ± 2.00" and r["M0 ADE"] == "96.00 ± 1.00"
+        assert r["vs best paper"] == f"{100 * (82.0 / 91.7 - 1):+.1f}%" and r["memory / DR"] == round(82.0 / 103.65, 3)
+        rng = np.random.default_rng(1)
+        n, seeds = 200, [0, 1, 2]
+        df = pd.DataFrame({"window_id": np.arange(n), "mmsi": np.repeat(np.arange(20), 10), "tier_cv": "easy",
+                           "scene_group": "open", "vessel_cat": "cargo", "nonoverlap": 1,
+                           "seen_mmsi": (np.repeat(np.arange(20), 10) >= 15).astype(int), "fde_cv": 100.0})
+        for s in seeds:
+            df[f"n_nb_s{s}"], df[f"g_s{s}"] = np.where(np.arange(n) % 2, 2, 0), 0.5
+            for arm, base in (("agree", 50.0), ("final", 80.0), ("m0", 90.0), ("lstm", 95.0)):
+                df[f"fde_{arm}_s{s}"] = base + s + rng.normal(0, 1, n)
+        df = F5.add_switch(df, seeds)
+        df.to_parquet(d / "final_sf_x_vessel_test.parquet", index=False)
+        (d / "final_sf_x_vessel_test.json").write_text(json.dumps({"args": {"build": "dataset/sf_x"}, "seeds": seeds}),
+                                                      encoding="utf-8")
+        t4 = PT.t4(str(d))
+        r = t4.iloc[0]
+        u = df[df["seen_mmsi"] == 0]
+        assert r["region"] == "sf" and r["set"] == "unseen" and r["windows"] == 150 and r["vessels"] == 15
+        assert r["switch"] == PT.pm([u[f"fde_switch_s{s}"].mean() for s in seeds]) and r["switch − final"].startswith("-")
+        md = PT.to_md(t4)
+        assert md.splitlines()[0].startswith("| region | set |") and md.splitlines()[1].startswith("| --- |")
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 if __name__ == "__main__":
     k = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else ""
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f) and k in n]
