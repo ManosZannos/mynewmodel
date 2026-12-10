@@ -1288,6 +1288,40 @@ def test_paper_tables_from_result_files():
         shutil.rmtree(d, ignore_errors=True)
 
 
+
+def test_paper_tables_val_ablations_and_data_quantity():
+    """paper_tables T5: per region the ceiling references, the mean headline FDE and covered g of the v0.3 / agree
+    runs (normal, shuffled, gate off) and the switch; T6: one row per region and N from judge_step4."""
+    import paper_tables as PT
+    d = Path(tempfile.mkdtemp())
+    try:
+        b = PT.BUILDS[2]
+        (d / "ceil").mkdir(); (d / "m5").mkdir(); (d / "m5a").mkdir()
+        (d / "ceil" / f"ceiling_{b}_vessel_val_gap24h.json").write_text(json.dumps(
+            {"strata": {"all": {"cv": 596.3, "m0": 469.0, "final": 390.3, "knn_mean": 378.3}}}), encoding="utf-8")
+        for k, f in enumerate((310.0, 312.0)):
+            for sub, pre in (("m5", "m5"), ("m5a", "m5a")):
+                for suf, add in (("", 0.0), ("_shufmem", 500.0), ("_gateoff", 160.0)):
+                    (d / sub / f"{pre}_{PT.BUILDS[1]}_{b}_vessel_val_s{k}{suf}.json").write_text(json.dumps(
+                        {"metrics": {"headline": {"FDE": f + add}}, "gate": {"headline": {"g_mean_covered": 0.1 * (k + 1)}}}),
+                        encoding="utf-8")
+        (d / "m5a" / "judge_switch.json").write_text(json.dumps({"regions": {b: {"fde": 309.7}}}), encoding="utf-8")
+        t5 = PT.t5(str(d / "ceil"), str(d / "m5"), str(d / "m5a"))
+        r = t5.iloc[0]
+        assert len(t5) == 1 and r["region (val)"] == "houston" and r["knn_mean (G=24h)"] == 378.3
+        assert r["agree"] == 311.0 and r["agree shuffled"] == 811.0 and r["v0.3 gate off"] == 471.0
+        assert r["agree g(cov)"] == 0.15 and r["switch"] == 309.7
+        (d / "s4.json").write_text(json.dumps({"regions": {b: {"n": 10, "ref": {"m0_region_all_days": 427.9}, "curve": {
+            "1": {"memory": 351.5, "finetune": 444.3, "scratch": 447.6,
+                  "mem_vs_ft": {"mean": -92.8, "se": 1.0, "z": -92.8, "vessel_boot_ci95": [-100.0, -85.0]}},
+            "all": {"memory": 299.2}}}}}), encoding="utf-8")
+        t6 = PT.t6(str(d / "s4.json"))
+        assert list(t6["N days"]) == ["1", "all"] and t6.iloc[0]["memory − fine-tuning"].startswith("-92.8 ± 1.0")
+        assert pd.isna(t6.iloc[1]["fine-tuning"]) and t6.iloc[0]["M0 region, all days"] == 427.9
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 if __name__ == "__main__":
     k = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else ""
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f) and k in n]

@@ -7,6 +7,9 @@ paper_tables.py — πίνακες του paper από τα αρχεία απο�
   T2  EnvShip test: DR, M0, μνήμη (mean ± std ανά seed), καλύτερο δημοσιευμένο, model card των συγγραφέων
   T3  DMA, στρώματα του Table 3 του EnvShip: δικές μας γραμμές δίπλα στις δικές τους
   T4  δικές μας περιοχές, test: CV, LSTM, M0, τελικό Φ3, agree, διακόπτης (mean ± std ανά seed) και διαφορές
+  T5  ablations στο val (FDE κύριας, μέσος seeds): knn_mean (G = 24 h), M0 SoCal, τελικό Φ3, μνήμη v0.3 και agree με
+      κανονική / ανακατεμένη μνήμη / gate off, διακόπτης· g στα καλυμμένα
+  T6  ποσότητα δεδομένων στο val (judge_step4 του agree): μνήμη / fine-tuning / από την αρχή ανά N, μνήμη − fine-tuning
 
     python paper_tables.py            # → reports/paper/tables.md και T*.csv
 """
@@ -22,7 +25,7 @@ import pandas as pd
 
 import phase5_final as F5
 
-VERSION = "paper-tables-v0.1"
+VERSION = "paper-tables-v0.2"      # v0.2: T5 (val ablations), T6 (data quantity, val)
 SOURCES = ("dma", "noaa", "piraeus", "norway")
 BUILDS = ("sf_2025-03_4f1af1af", "socal_2025-03_b19c45d7", "houston_2025-03_7bfeb419",
           "nynj_2025-03_e1f297e0", "miss_2025-03_84fad9f6")
@@ -134,18 +137,69 @@ def t4(final_dir):
     return pd.DataFrame(rows)
 
 
+def _val_runs(d, prefix, build, suffix=""):
+    rs = [json.loads(Path(f).read_text(encoding="utf-8"))
+          for f in sorted(glob.glob(f"{d}/{prefix}_{BUILDS[1]}_{build}_vessel_val_s?{suffix}.json"))]
+    if not rs:
+        return None, None
+    fde = round(float(np.mean([r["metrics"]["headline"]["FDE"] for r in rs])), 1)
+    g = [r["gate"]["headline"]["g_mean_covered"] for r in rs if "gate" in r]
+    return fde, (round(float(np.mean(g)), 2) if g and None not in g else None)
+
+
+def t5(ceiling_dir, model_dir, agree_dir):
+    sw = json.loads((Path(agree_dir) / "judge_switch.json").read_text(encoding="utf-8"))["regions"]
+    rows = []
+    for b in BUILDS[1:]:                                    # sf: no val runs (clean test)
+        cf = Path(ceiling_dir) / f"ceiling_{b}_vessel_val_gap24h.json"
+        if not cf.exists():
+            continue
+        st = json.loads(cf.read_text(encoding="utf-8"))["strata"]["all"]
+        row = {"region (val)": b.split("_")[0], "CV": st.get("cv"), "M0 SoCal": st.get("m0"), "Phase 3 final": st.get("final"),
+               "knn_mean (G=24h)": st.get("knn_mean")}
+        for d, prefix, name in ((model_dir, "m5", "v0.3"), (agree_dir, "m5a", "agree")):
+            for suffix, label in (("", ""), ("_shufmem", " shuffled"), ("_gateoff", " gate off")):
+                f, g = _val_runs(d, prefix, b, suffix)
+                row[f"{name}{label}"] = f
+                if suffix != "_gateoff":
+                    row[f"{name}{label} g(cov)"] = g
+        row["switch"] = sw.get(b, {}).get("fde")
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def t6(step4_json):
+    j = json.loads(Path(step4_json).read_text(encoding="utf-8"))
+    rows = []
+    for reg, r in j["regions"].items():
+        for n, c in r["curve"].items():
+            v = c.get("mem_vs_ft") or {}
+            rows.append({"region (val)": reg.split("_")[0], "windows": r["n"], "N days": n, "memory": c.get("memory"),
+                         "fine-tuning": c.get("finetune"), "scratch": c.get("scratch"),
+                         "memory − fine-tuning": None if not v else f"{v['mean']:+.1f} ± {v['se']:.1f} (z {v['z']}, CI {v.get('vessel_boot_ci95')})",
+                         "M0 region, all days": r["ref"].get("m0_region_all_days"), "M0 SoCal": r["ref"].get("m0_socal"),
+                         "Phase 3 final SoCal": r["ref"].get("final_socal")})
+    return pd.DataFrame(rows)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dataset_root", default="dataset")
     ap.add_argument("--envship_root", default="data/envship")
     ap.add_argument("--envship_dir", default="reports/envship")
     ap.add_argument("--final_dir", default="reports/phase5_final")
+    ap.add_argument("--ceiling_dir", default="reports/phase5")
+    ap.add_argument("--model_dir", default="reports/phase5_model")
+    ap.add_argument("--agree_dir", default="reports/phase5_agree")
+    ap.add_argument("--step4", default="reports/phase5_agree/judge_step4.json")
     ap.add_argument("--out_dir", default="reports/paper")
     a = ap.parse_args(argv)
     out = Path(a.out_dir)
     out.mkdir(parents=True, exist_ok=True)
     tables = {"T1 data": t1(a.dataset_root, a.envship_root, a.final_dir), "T2 EnvShip test": t2(a.envship_dir),
-              "T3 DMA strata (EnvShip Table 3 columns)": t3(a.envship_dir), "T4 our regions, test (FDE m)": t4(a.final_dir)}
+              "T3 DMA strata (EnvShip Table 3 columns)": t3(a.envship_dir), "T4 our regions, test (FDE m)": t4(a.final_dir),
+              "T5 ablations, val (FDE m)": t5(a.ceiling_dir, a.model_dir, a.agree_dir),
+              "T6 data quantity, val (FDE m)": t6(a.step4)}
     md = [f"<!-- {VERSION} -->"]
     for name, t in tables.items():
         t.to_csv(out / f"{name.split()[0]}.csv", index=False)
