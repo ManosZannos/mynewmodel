@@ -1057,6 +1057,28 @@ def test_phase4_regions_keep_existing_build_hashes():
     assert p.REGIONS["miss"]["lon_min"] == p.REGIONS["houston"]["lon_max"]   # adjacent, not overlapping (declared)
 
 
+def test_paper_regions_disjoint_and_existing_hashes_unchanged():
+    # Paper (spec §12.22): extra clean test boxes hrd, fla, pnw; 5° boxes, no overlap with the five used regions;
+    # the five existing build hashes are unchanged and the new ones are distinct
+    p = pipeline()
+    R = p.REGIONS
+    old = {"socal": "b19c45d7", "houston": "7bfeb419", "sf": "4f1af1af", "nynj": "e1f297e0", "miss": "84fad9f6"}
+    hashes = {}
+    for r in list(old) + ["hrd", "fla", "pnw"]:
+        cfg = p.load_config()
+        cfg["region"] = R[r]
+        hashes[r] = p.config_hash(cfg)
+    assert {r: hashes[r] for r in old} == old, hashes
+    assert len(set(hashes.values())) == 8, hashes
+    box = lambda r: (R[r]["lat_min"], R[r]["lat_max"], R[r]["lon_min"], R[r]["lon_max"])
+    for r in ("hrd", "fla", "pnw"):
+        la0, la1, lo0, lo1 = box(r)
+        assert R[r]["name"] == r and la1 - la0 == 5.0 and lo1 - lo0 == 5.0
+        for o in old:
+            ob = box(o)
+            assert la1 <= ob[0] or la0 >= ob[1] or lo1 <= ob[2] or lo0 >= ob[3], (r, o)
+
+
 # ---------------------------------------------------------------------------
 # Έλεγχος της ίδιας της γεννήτριας (δεν χρειάζεται pipeline)
 # ---------------------------------------------------------------------------

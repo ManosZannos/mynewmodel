@@ -48,6 +48,10 @@ REGIONS = {
     "sf":      {"name": "sf",      "lat_min": 35.5, "lat_max": 40.5, "lon_min": -125.0, "lon_max": -120.0},
     "nynj":    {"name": "nynj",    "lat_min": 38.5, "lat_max": 43.5, "lon_min": -76.0,  "lon_max": -71.0},
     "miss":    {"name": "miss",    "lat_min": 27.5, "lat_max": 32.5, "lon_min": -92.0,  "lon_max": -87.0},
+    # Paper: additional clean test regions, disjoint from the five above (spec §12.22, 2026-12-10)
+    "hrd":     {"name": "hrd",     "lat_min": 33.0, "lat_max": 38.0, "lon_min": -80.0,  "lon_max": -75.0},
+    "fla":     {"name": "fla",     "lat_min": 24.0, "lat_max": 29.0, "lon_min": -83.0,  "lon_max": -78.0},
+    "pnw":     {"name": "pnw",     "lat_min": 45.0, "lat_max": 50.0, "lon_min": -127.0, "lon_max": -122.0},
 }
 
 DEFAULT_CONFIG = {
