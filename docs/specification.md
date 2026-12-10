@@ -1070,6 +1070,30 @@ M0 της περιοχής (μέσος 3 seeds), FDE κύριας: Houston 432.8
 - **Αναφέρονται πάντα:** όλα τα strata (δυσκολία, σκηνή, τύπος πλοίου, μη επικαλυπτόμενα, εύκολα έναντι CV), κάλυψη μνήμης, g, και όσες πηγές/περιοχές **δεν** περνούν.
 - **Ερμηνεία, γραμμένη πριν:** E1 και E2 σε ≥ 3 από τις 4 πηγές και S1 → «καλύτερο από τα δημοσιευμένα σε δημόσιο benchmark και σε καθαρή περιοχή». Λιγότερα → δημοσιεύεται ό,τι ισχύει, χωρίς γενίκευση.
 
+**Βήμα 6, προκαταχώριση (2026-12-10, πριν από κάθε εκτέλεση στο test):**
+- **S1, κύριο σύνολο:** στο sf μόνο τα παράθυρα πλοίων εκτός του train του SoCal (`seen_mmsi` = 0 του `targets_alltest`, 167,309 από 229,121 παράθυρα πριν από το φίλτρο της κύριας μετρικής)· όλα τα παράθυρα αναφέρονται δίπλα. Ίδιος κανόνας σε κάθε build με κοινά πλοία στο `seen_mmsi` (nynj, miss: 0.1%)· αλλιώς όλα.
+- **Μοντέλα (κανένα δεν εκπαιδεύεται):** SoCal Φάσης 3 seeds 0–2: M0, τελικό (`m_habit+land`, πεδίο `stageD` στο SoCal, `stageD_hab` αλλού), LSTM (`baselines.py`)· `phase5_agree` seeds 0–2· διακόπτης = agree με γείτονα, τελικό Φ3 χωρίς (ίδιο seed, §12.18). EnvShip: τα 40 checkpoints του val (4 πηγές × M0 / agree × seeds 0–4).
+- **Κώδικας:** `envship_run.py` v0.3 (`--judge` στο test: E1 με `TARGETS`, E2, στρώματα), `phase5_final.py` v0.1 (FDE ανά παράθυρο, διακόπτης, κρίση S1 / R1)· tests `test_envship_judge_e1_on_test`, `test_final_switch_unseen_and_judge`.
+- **Εντολές (RTX, μία εκτέλεση, σε tmux, `reports/phase6_test.log`):** LSTM checkpoints του SoCal (Φάση 3, seeds 0–2) στο `reports/conv_v37_rtx`.
+```bash
+S=socal_2025-03_b19c45d7; R=reports/phase3_rtx; A=reports/phase5_agree; L=reports/conv_v37_rtx
+for E in dma noaa piraeus norway; do for k in m0 agree; do for s in 0 1 2 3 4; do
+  python envship_run.py --source $E --split test --load_model reports/envship/es_${E}_${k}_val_s$s.pt
+done; done; done
+python envship_run.py --judge "reports/envship/es_*_test_s?.json"
+for B in $S houston_2025-03_7bfeb419 nynj_2025-03_e1f297e0 miss_2025-03_84fad9f6 sf_2025-03_4f1af1af; do
+  for s in 0 1 2; do
+    python phase5_agree.py --train_build dataset/$S --load_model $A/m5a_${S}_${S}_vessel_val_s$s.pt --eval_build dataset/$B --eval_split test
+  done
+  FD=stageD_hab; [ $B = $S ] && FD=stageD
+  python phase5_final.py --build dataset/$B --field_dir $FD --m0 "$R/m0_${S}_${S}_vessel_val_s[0-2].pt" \
+    --final "$R/m_habit+land_${S}_${S}_vessel_val_s[0-2].pt" --lstm "$L/lstm_${S}_${S}_vessel_val_s[0-2].pt" \
+    --agree "$A/m5a_${S}_${B}_vessel_test_s?_windows.parquet"
+done
+python phase5_final.py --judge "reports/phase5_final/final_*.json"
+```
+- Ό,τι βγει αναφέρεται, και όσα **δεν** περνούν· καμία επανάληψη στο test με άλλες ρυθμίσεις.
+
 ## 13. Τι επιβεβαιώθηκε από τη βιβλιογραφία και τον κώδικα άλλων
 
 Καταγράφεται μόνο ό,τι διαβάστηκε στο κείμενο ή στον κώδικα κάθε πηγής.

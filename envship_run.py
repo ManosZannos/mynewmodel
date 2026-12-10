@@ -11,7 +11,9 @@ envship_run.py — Φάση 5, βήμα 5β: M0 και μοντέλο μνήμη
               ζώνες πλάτους 1°, G = 24 h πάνω στο hist_end_ts / pred_end_ts
   αξιολόγηση  πρόβλεψη στα λεπτά, γραμμική παρεμβολή στα 20 s (από το 0 στο t0), ADE/FDE όπως το eval/metrics.py
               τους· δίπλα Dead Reckoning, CV και το κόστος της παρεμβολής (το πραγματικό μέλλον από τα λεπτά)
-  --judge     μνήμη − M0, ADE στα 20 s, ζευγαρωτά ανά seed, ανά πηγή (κριτήριο z < −3)
+  --judge     μνήμη − M0, ADE στα 20 s, ζευγαρωτά ανά seed, ανά πηγή (κριτήριο z < −3 = E2)· στο test και E1:
+              ADE μνήμης (μέσος seeds) < καλύτερου δημοσιευμένου (TARGETS) και, όπου το paper δίνει DR, λόγος
+              ADE / DR μας < δημοσιευμένο / DR του paper (spec §12.21)
   στρώματα    όπως το eval/metrics.py τους: prefix ADE 3 / 6 min, ADE ανά difficulty_tier
               (reports/<split>_selected_metadata.csv) και scene_type (context/augmented/<split>/part-000.csv.gz)·
               --strata: μόνο Dead Reckoning / CV ανά στρώμα (χωρίς μοντέλο, επιτρέπεται και στο test)
@@ -40,7 +42,7 @@ import loader as LD
 import phase3 as P3
 import phase5_ceiling as C
 
-VERSION = "envship-run-v0.2"      # v0.2: strata of EnvShip eval/metrics.py, --strata
+VERSION = "envship-run-v0.3"      # v0.3: --judge on test: E1 (spec §12.21); v0.2: strata of EnvShip eval/metrics.py, --strata
 MIN = np.arange(2, 30, 3)               # 20 s indices of the minute points (−9 … 0 min; +1 … +10 min)
 M0_ARCH = {"encoder": "tcn", "hidden": 128, "no_cv": False, "no_rotate": False, "channels": [],
            "shuffle_train": False, "loss": "huber", "field_dir": None, "n_ctx": 0}
@@ -222,18 +224,37 @@ def build_memory(root, src, gap_h=24.0):
 
 
 # ---------------------------------------------------------------------------
+# E1 (spec §12.21): best published Track A ADE anywhere in the paper (Table 3, §5.1, Table 5) and the paper's DR
+TARGETS = {"dma": (85.5, 91.6), "noaa": (91.7, 106.5), "piraeus": (142.1, None), "norway": (108.4, 108.4)}
+
+
 def judge(pattern):
     runs = {}
     for f in sorted(glob.glob(pattern)):
         r = json.loads(Path(f).read_text(encoding="utf-8"))
-        runs.setdefault(r["source"], {}).setdefault(r["model"], {})[int(r["seed"])] = r["metrics"]["ADE"]
+        runs.setdefault(r["source"], {}).setdefault(r["model"], {})[int(r["seed"])] = r
     out = {}
     for src, ms in sorted(runs.items()):
-        if {"m0", "agree"} <= set(ms):
-            out[src] = C._paired(ms["agree"], ms["m0"])
-            out[src]["pass"] = out[src]["z"] is not None and out[src]["z"] < -3
-            print(f"  {src}: μνήμη − M0 (ADE) {out[src]['mean']:+} ± {out[src]['se']} (z {out[src]['z']}) → "
-                  f"{'ΠΕΡΝΑ' if out[src]['pass'] else 'ΔΕΝ ΠΕΡΝΑ'}")
+        if not {"m0", "agree"} <= set(ms):
+            continue
+        ade = {k: {s: r["metrics"]["ADE"] for s, r in v.items()} for k, v in ms.items()}
+        o = out[src] = C._paired(ade["agree"], ade["m0"])
+        o["pass"] = o["z"] is not None and o["z"] < -3
+        print(f"  {src}: μνήμη − M0 (ADE) {o['mean']:+} ± {o['se']} (z {o['z']}) → {'ΠΕΡΝΑ' if o['pass'] else 'ΔΕΝ ΠΕΡΝΑ'}")
+        if {r.get("split", "val") for v in ms.values() for r in v.values()} != {"test"} or src not in TARGETS:
+            continue
+        ag = list(ms["agree"].values())
+        a_mean = float(np.mean([r["metrics"]["ADE"] for r in ag]))
+        dr = ag[0]["reference"]["dead_reckoning"][0]
+        best, dr_paper = TARGETS[src]
+        e1 = {"seeds": sorted(ms["agree"]), "ade": round(a_mean, 2), "target": best, "dr": dr,
+              "ratio": round(a_mean / dr, 4), "ratio_published": round(best / dr_paper, 4) if dr_paper else None}
+        e1["pass"] = bool(a_mean < best and (dr_paper is None or e1["ratio"] < e1["ratio_published"]))
+        keys = sorted({k for r in ag if "strata" in r for k in r["strata"] if k.startswith("ADE_")})
+        e1["strata"] = {k: round(float(np.mean([r["strata"][k] for r in ag])), 2) for k in keys}
+        o["E2"], o["E1"] = o.pop("pass"), e1
+        print(f"  {src}: E1 ADE {e1['ade']} (στόχος < {best}) | λόγος προς DR {e1['ratio']} "
+              f"(δημοσιευμένος {e1['ratio_published']}) → {'ΠΕΡΝΑ' if e1['pass'] else 'ΔΕΝ ΠΕΡΝΑ'} | στρώματα {e1['strata']}")
     return out
 
 

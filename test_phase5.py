@@ -1156,6 +1156,97 @@ def test_envship_strata_as_their_metrics():
         shutil.rmtree(d, ignore_errors=True)
 
 
+
+def test_final_switch_unseen_and_judge():
+    """phase5_final: the switch takes agree where its own seed has a neighbour and the Phase 3 final elsewhere;
+    agree files are aligned by window_id and a missing window is an error; on a build whose seen_mmsi has shared
+    vessels (sf) the primary set is the unseen windows; S1 passes only if the switch beats final, M0 and LSTM with
+    z < -3 and a vessel CI below 0; test split only."""
+    import phase5_final as F5
+    rng = np.random.default_rng(0)
+    n, seeds = 400, [0, 1, 2]
+    df = pd.DataFrame({"window_id": np.arange(n), "mmsi": np.repeat(np.arange(40), 10),
+                       "tier_cv": np.where(np.arange(n) % 2, "easy", "hard"), "scene_group": "open",
+                       "vessel_cat": "cargo", "nonoverlap": 1,
+                       "seen_mmsi": (np.repeat(np.arange(40), 10) >= 30).astype(int),
+                       "fde_cv": 600.0})
+    cov = np.arange(n) % 4 != 0
+    for s in seeds:
+        df[f"n_nb_s{s}"] = np.where(cov, 3, 0)
+        df[f"g_s{s}"] = np.where(cov, 0.5, 0.0)
+        df[f"fde_agree_s{s}"] = 300.0 + rng.normal(0, 5, n)
+        df[f"fde_final_s{s}"] = 400.0 + rng.normal(0, 5, n)
+        df[f"fde_m0_s{s}"] = 450.0 + rng.normal(0, 5, n)
+        df[f"fde_lstm_s{s}"] = 500.0 + rng.normal(0, 5, n)
+    df.loc[df["seen_mmsi"] == 1, [f"fde_final_s{s}" for s in seeds]] = 100.0     # seen vessels: final looks great
+    df = F5.add_switch(df, seeds)
+    assert np.allclose(df.loc[cov, "fde_switch_s1"], df.loc[cov, "fde_agree_s1"])
+    assert np.allclose(df.loc[~cov, "fde_switch_s1"], df.loc[~cov, "fde_final_s1"])
+    r = F5.judge_region(df, seeds)
+    assert r["primary"] == "unseen" and r["sets"]["unseen"]["fde"]["n"] == 300 and r["pass"]
+    assert r["sets"]["all"]["vs"]["final"]["mean"] > r["sets"]["unseen"]["vs"]["final"]["mean"]
+    assert r["gate"]["coverage"] == 0.75 and r["easy_switch_minus_cv"] < 0
+    bad = df.copy()
+    for s in seeds:
+        bad[f"fde_lstm_s{s}"] = bad[f"fde_switch_s{s}"] - 1.0
+    assert not F5.judge_region(bad, seeds)["pass"]
+    assert F5.judge_region(df.drop(columns="seen_mmsi"), seeds)["primary"] == "all"
+    d = Path(tempfile.mkdtemp())
+    try:
+        pd.DataFrame({"window_id": [5, 3, 9], "fde": [1.0, 2.0, 3.0], "n_nb": [0, 2, 1], "g": [0.0, 0.4, 0.2]}
+                     ).to_parquet(d / "m5a_x_y_vessel_test_s2_windows.parquet")
+        a = F5.agree_fde(str(d / "*_windows.parquet"), np.array([3, 9]))
+        assert list(a) == [2] and list(a[2][0]) == [2.0, 3.0] and list(a[2][1]) == [2, 1]
+        try:
+            F5.agree_fde(str(d / "*_windows.parquet"), np.array([3, 4]))
+        except AssertionError as e:
+            assert "λείπουν 1" in str(e)
+        else:
+            raise AssertionError("missing window accepted")
+        df.to_parquet(d / "final_sf_x_vessel_test.parquet", index=False)
+        (d / "final_sf_x_vessel_test.json").write_text(json.dumps(
+            {"args": {"build": "dataset/sf_x"}, "seeds": seeds}), encoding="utf-8")
+        j = F5.judge(str(d / "final_*.json"))
+        assert j["pass"] == {"sf_x": True} and (d / "judge_final.json").exists()
+        try:
+            F5.main(["--build", "b", "--split", "val", "--m0", "a", "--final", "a", "--lstm", "a", "--agree", "a"])
+        except SystemExit as e:
+            assert "μόνο test" in str(e)
+        else:
+            raise AssertionError("val accepted")
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+
+def test_envship_judge_e1_on_test():
+    """envship_run --judge on test results adds E1 (spec §12.21): mean memory ADE below the best published number
+    of the source and, where the paper gives a DR, our ADE / DR below published / paper DR; strata averaged over
+    seeds; val results keep only the memory − M0 criterion."""
+    import envship_run as R
+    d = Path(tempfile.mkdtemp())
+    try:
+        def put(src, split, model, seed, ade, dr):
+            (d / f"es_{src}_{model}_{split}_s{seed}.json").write_text(json.dumps(
+                {"source": src, "model": model, "seed": seed, "split": split, "metrics": {"ADE": ade},
+                 "reference": {"dead_reckoning": [dr, 0.0]}, "strata": {"ADE_easy": ade - 50, "n_easy": 10}}),
+                encoding="utf-8")
+        for k in range(3):
+            put("noaa", "test", "m0", k, 95.0 + k, 103.65)
+            put("noaa", "test", "agree", k, 80.0 + 0.1 * k, 103.65)    # < 91.7, 0.772 < 91.7 / 106.5
+            put("piraeus", "test", "m0", k, 160.0 + k, 194.66)
+            put("piraeus", "test", "agree", k, 145.0 + 0.1 * k, 194.66)  # > 142.1: E1 fails, E2 passes
+            put("dma", "val", "m0", k, 79.0 + k, 86.66)
+            put("dma", "val", "agree", k, 67.0 + 0.1 * k, 86.66)
+        j = R.judge(str(d / "es_*.json"))
+        assert j["noaa"]["E1"]["pass"] and j["noaa"]["E2"] and j["noaa"]["E1"]["ratio_published"] == round(91.7 / 106.5, 4)
+        assert j["noaa"]["E1"]["strata"] == {"ADE_easy": 30.1}
+        assert not j["piraeus"]["E1"]["pass"] and j["piraeus"]["E2"] and j["piraeus"]["E1"]["ratio_published"] is None
+        assert "E1" not in j["dma"] and j["dma"]["pass"]
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 if __name__ == "__main__":
     k = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else ""
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f) and k in n]
