@@ -14,6 +14,8 @@ diag_errors.py — πού χάνει το τελικό μοντέλο (διακ�
      = fde_knn_best· με 1 κλάδο το oracle κλάδου = fde_knn_mean
      v0.3: κατανομή του πλήθους κλάδων (1, 2, 3, 4, 5–8, 9–16)· oracle των 3 μεγαλύτερων κλάδων· επιλογέας χωρίς oracle
      «μεγαλύτερος κλάδος» (ισοπαλία: ο κλάδος που εμφανίστηκε πρώτος, δηλαδή του καλύτερα βαθμολογημένου γείτονα)
+     v0.4 (spec §12.23 βήμα 1δ): επιλογείς κλάδου χωρίς oracle, Π (παρελθόν), Ω (ώρα της μέρας), Τ (τύπος πλοίου),
+     με ποσοστό επιτυχίας, FDE και διαφορές από τον μεγαλύτερο κλάδο και τον διακόπτη (vessel bootstrap)
 
 Είσοδοι ανά περιοχή (μόνο val, κύρια μετρική): reports/phase5/ceiling_<B>_vessel_val_gap24h.parquet (CV, τελικό Φ3
 ανά seed, knn_mean, knn_best, στρώματα), reports/phase5_agree/m5a_<S>_<B>_vessel_val_s?_windows.parquet (agree,
@@ -33,11 +35,12 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-VERSION = "diag-errors-v0.3"   # v0.3: largest-branch selector, top-3 oracle, branch-count bins; v0.2: branch oracle; v0.1.1: stageF arrays read once
+VERSION = "diag-errors-v0.4"   # v0.4: branch selectors past / time / type; v0.3: largest-branch selector, top-3 oracle, branch-count bins; v0.2: branch oracle; v0.1.1: stageF arrays read once
 S = "socal_2025-03_b19c45d7"
 REGIONS = (S, "houston_2025-03_7bfeb419", "nynj_2025-03_e1f297e0", "miss_2025-03_84fad9f6")
 BRANCH_M = 300.0          # endpoints closer than this to a branch centre belong to it (fixed before any result)
 STRATA = ("tier_cv", "scene_group", "vessel_cat")
+SELECTORS = ("largest", "past", "time", "type")
 
 
 def load_region(b, ceil_dir, agree_dir):
@@ -65,9 +68,9 @@ def load_region(b, ceil_dir, agree_dir):
     return df, seeds
 
 
-def query_ends(build, manifest, window_ids):
+def query_ends(build, manifest, window_ids, with_past=False):
     """True endpoint (m) of the val headline windows in the query's course frame, relative to its t0 position (the
-    frame of the stageF bank body), aligned with window_ids."""
+    frame of the stageF bank body), aligned with window_ids; with_past: also (past, past_ok) in the same frame."""
     import baselines as BL
     import loader as LD
     import phase5_ceiling as C
@@ -75,15 +78,28 @@ def query_ends(build, manifest, window_ids):
     wq = wq[wq["headline"] == 1].reset_index(drop=True)
     if not np.array_equal(wq["window_id"].to_numpy(), window_ids):
         raise AssertionError(f"{build}: τα val παράθυρα δεν ευθυγραμμίζονται με το ceiling")
-    return C.states(LD.load_rows(build, BL.shore_dir_of(build)), wq)["body"][:, -1, :]
+    q = C.states(LD.load_rows(build, BL.shore_dir_of(build)), wq)
+    return (q["body"][:, -1, :], q["past"], q["past_ok"]) if with_past else q["body"][:, -1, :]
 
 
-def spread(index, bank, window_ids, truth=None):
+def memory_cat(build, bank_window_id):
+    """vessel_cat of the memory windows (stageB windows of the memory build), aligned with the bank."""
+    import loader as LD
+    w = LD._read_tab(Path(build) / "stageB" / "windows.parquet")[["window_id", "vessel_cat"]].set_index("window_id")
+    return w.loc[bank_window_id, "vessel_cat"].astype(str).to_numpy()
+
+
+def spread(index, bank, window_ids, truth=None, q_past=None, q_ok=None, q_cat=None, m_cat=None, pred=None):
     """Per window: neighbour endpoints (course frame, along-track × speed ratio) → dispersion (m, mean distance from
     their centre), cross / along-track SD (m), number of branches (greedy, radius BRANCH_M; a point joins the first
     centre within the radius); NaN / 0 without neighbours. With truth (n, 2): FDE of the best neighbour (oracle_nb)
     and of the best branch mean (oracle_branch), the best of the 3 largest branches (oracle_top3) and of the largest
-    branch, chosen without the truth (largest_branch); size ties go to the branch that appeared first."""
+    branch, chosen without the truth (largest_branch); size ties go to the branch that appeared first.
+    Selectors without the truth (spec §12.23 step 1d), each giving the FDE of its branch (sel_<name>) and whether it is
+    the oracle branch (hit_<name>): largest; past (q_past, q_ok: smallest mean distance between the query's past and the
+    members' past, memory along-track × speed ratio, common available steps); time (pred: index t0 vs bank t_end −
+    pred, smallest mean circular time-of-day gap); type (q_cat, m_cat: largest share of members of the query's
+    vessel_cat, ties → larger, then earlier). A selector without its inputs, or without a finite score, is NaN."""
     # each array read once: an NpzFile decompresses the whole array on every key access (v0.1 did that per window)
     wid = index["window_id"]
     r = np.searchsorted(wid, window_ids)
@@ -96,8 +112,12 @@ def spread(index, bank, window_ids, truth=None):
     out["branches"] = np.zeros(n, int)
     near0 = np.empty(0, int)
     if truth is not None:
-        for k in ("oracle_nb", "oracle_branch", "oracle_top3", "largest_branch"):
+        for k in ("oracle_nb", "oracle_branch", "oracle_top3", "largest_branch",
+                  *(f"{p}_{x}" for p in ("sel", "hit") for x in SELECTORS)):
             out[k] = np.full(n, np.nan)
+        mpast, mok = (bank["past"], bank["past_ok"]) if q_past is not None else (None, None)
+        qt0 = index["t0"][r] if pred is not None else None
+        mt0 = bank["t_end"] - pred if pred is not None else None
     for i in np.flatnonzero((nb >= 0).any(1)):
         j = nb[i][nb[i] >= 0]
         e = end[j].copy()
@@ -121,6 +141,28 @@ def spread(index, bank, window_ids, truth=None):
             order = np.argsort(-np.bincount(lab), kind="stable")
             out["oracle_branch"][i], out["oracle_top3"][i] = dist.min(), dist[order[:3]].min()
             out["largest_branch"][i] = dist[order[0]]
+            nbr, ob = len(centres), int(np.argmin(dist))
+            pick = {"largest": int(order[0])}
+            if q_past is not None:
+                mp = mpast[j].astype(float)
+                mp[..., 0] *= (qs[i] / ms[j])[:, None]
+                ok = mok[j] & q_ok[i][None, :]
+                dd = np.linalg.norm(mp - q_past[i][None], axis=-1)
+                with np.errstate(invalid="ignore"):
+                    dm = np.where(ok.sum(1) > 0, (dd * ok).sum(1) / ok.sum(1), np.nan)
+                sc = np.array([np.nanmean(dm[lab == c]) if np.isfinite(dm[lab == c]).any() else np.nan for c in range(nbr)])
+                if np.isfinite(sc).any():
+                    pick["past"] = int(np.nanargmin(sc))
+            if pred is not None:
+                h = np.abs((qt0[i] - mt0[j]) % 1440)
+                h = np.minimum(h, 1440 - h)
+                pick["time"] = int(np.argmin([h[lab == c].mean() for c in range(nbr)]))
+            if q_cat is not None:
+                same = (m_cat[j] == q_cat[i]).astype(float)
+                share = np.array([same[lab == c].mean() for c in range(nbr)])
+                pick["type"] = int(np.lexsort((np.arange(nbr), -np.bincount(lab), -share))[0])
+            for name, c in pick.items():
+                out[f"sel_{name}"][i], out[f"hit_{name}"][i] = dist[c], float(c == ob)
     return out
 
 
@@ -166,19 +208,44 @@ def gap_table(df, col, bins=None, labels=None):
     return rows
 
 
+def selector_table(df):
+    """Covered windows with 2 and with >= 3 branches: hit rate and mean FDE per selector, and per selector the mean
+    difference from the largest branch and from the switch with a 95% vessel-bootstrap interval."""
+    import phase5_ceiling as C
+    out = {}
+    for name, m in (("2", df["branches"] == 2), ("3+", df["branches"] >= 3)):
+        d = df[(df["covered"] == "yes") & m]
+        r = {"n": int(len(d)), "switch": round(float(d["fde_switch"].mean()), 1)}
+        for x in SELECTORS:
+            v = d[f"sel_{x}"].to_numpy()
+            ok = np.isfinite(v)
+            r[x] = {"n": int(ok.sum()), "hit": round(float(np.nanmean(d[f"hit_{x}"])), 3), "fde": round(float(v[ok].mean()), 1)}
+            if x == "largest":
+                continue
+            for ref, col in (("largest", "sel_largest"), ("switch", "fde_switch")):
+                diff = v[ok] - d[col].to_numpy()[ok]
+                lo, hi = C.boot_ci(diff, d["mmsi"].to_numpy()[ok])
+                r[x][f"minus_{ref}"] = [round(float(diff.mean()), 1), round(lo, 1), round(hi, 1)]
+        out[name] = r
+    return out
+
+
 def run(a):
     out = {"version": VERSION, "branch_m": BRANCH_M, "regions": {}}
     sw = json.loads(Path(a.switch_json).read_text(encoding="utf-8"))["regions"] if Path(a.switch_json).exists() else {}
     for b in REGIONS:
         df, seeds = load_region(b, a.ceil_dir, a.agree_dir)
         ids = df["window_id"].to_numpy()
-        sp = spread(np.load(Path(a.dataset_root) / b / "stageF" / "index.npz"),
-                    np.load(Path(a.dataset_root) / b / "stageF" / "bank.npz"), ids,
-                    query_ends(str(Path(a.dataset_root) / b), a.manifest, ids))
+        import loader as LD
+        bank = np.load(Path(a.dataset_root) / b / "stageF" / "bank.npz")
+        end, qp, qok = query_ends(str(Path(a.dataset_root) / b), a.manifest, ids, with_past=True)
+        sp = spread(np.load(Path(a.dataset_root) / b / "stageF" / "index.npz"), bank, ids, end, qp, qok,
+                    df["vessel_cat"].astype(str).to_numpy(), memory_cat(Path(a.dataset_root) / b, bank["window_id"]), LD.PRED)
         for k, v in sp.items():
             df[k] = v
         for k in ("oracle_branch", "oracle_top3", "largest_branch"):
             df[f"fde_{k}"] = df.pop(k)
+        sel = selector_table(df)
         cov = df[df["covered"] == "yes"]
         one = cov["branches"] == 1
         chk = {"max_abs_oracle_nb_vs_knn_best": round(float((cov["oracle_nb"] - cov["fde_knn_best"]).abs().max()), 3),
@@ -199,7 +266,7 @@ def run(a):
                                                                              / df["fde_switch"].sum()), 4),
                          "oracle_top3": round(float(cov["fde_oracle_top3"].mean()), 1),
                          "largest_branch": round(float(cov["fde_largest_branch"].mean()), 1)},
-             "checks": chk}
+             "checks": chk, "selectors": sel}
         out["regions"][b] = r
         print(f"\n=== {b} (val, n={r['n']:,}, κάλυψη {r['coverage']:.1%}) διακόπτης {r['switch']} | judge_switch {r['judge_switch']}")
         print(f"  καλυμμένα: διακόπτης {r['covered']['switch']} | oracle {r['covered']['oracle']} | "
@@ -213,12 +280,23 @@ def run(a):
                                            f"[χάσμα {x['switch_minus_oracle']}, {x['share_gap']:.0%}, g {x['g']}] "
                                            f"κλάδου {x['oracle_branch']} [{x['switch_minus_oracle_branch']}, {x['share_gap_branch']:.0%}]"
                                            for x in r["C"][k]))
+        for k, v in sel.items():
+            print(f"  Ε επιλογείς, {k} κλάδοι (n={v['n']:,}, διακόπτης {v['switch']}): " + " | ".join(
+                f"{x} hit {v[x]['hit']:.0%} FDE {v[x]['fde']}"
+                + (f" −μεγ. {v[x]['minus_largest']} −διακ. {v[x]['minus_switch']}" if x != "largest" else "")
+                for x in SELECTORS))
         print(f"  μεγαλύτερος κλάδος (χωρίς oracle) {r['covered']['largest_branch']} | oracle 3 μεγαλύτερων "
               f"{r['covered']['oracle_top3']} | διακόπτης {r['covered']['switch']} (καλυμμένα)")
         for k in ("branches", "branches_fine"):
             print(f"  Δ {k}: " + " | ".join(f"{x['group']} {x['share_covered']:.0%}: διακόπτης {x['switch']} / μεγαλύτερος "
                                            f"{x['largest_branch']} / top3 {x['oracle_top3']} / oracle κλάδου {x['oracle_branch']}"
                                            for x in r["C"][k]))
+    print("\n=== επιλογείς κλάδου, ≥ 3 κλάδοι: επιλογέας − μεγαλύτερος [95% vessel CI], κανόνας: άνω όριο < 0 σε ≥ 3/4")
+    out["verdict"] = {}
+    for x in SELECTORS[1:]:
+        k = sum(r["selectors"]["3+"][x]["minus_largest"][2] < 0 for r in out["regions"].values())
+        out["verdict"][x] = {"regions_better_than_largest": k, "informative": k >= 3}
+        print(f"  {x}: {k}/4 → {'πληροφοριακός' if k >= 3 else 'όχι'}")
     try:
         out["commit"] = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True, stderr=subprocess.DEVNULL).strip()
     except Exception:  # noqa: BLE001

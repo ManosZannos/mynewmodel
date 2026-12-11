@@ -1515,6 +1515,39 @@ def test_diag_errors_largest_branch_and_top3():
     assert rows[-1]["largest_branch"] == 85.0 and rows[-1]["switch_minus_largest"] == 15.0
 
 
+def test_diag_errors_branch_selectors():
+    """v0.4 selectors without the truth (spec §12.23 step 1d). Branches A {0,1,2} (largest), B {3}, C {4}; truth at
+    B's endpoint. past: only neighbour 3 has the query's past (memory along-track × speed ratio: memory speed 2 with
+    twice the along-track distance, scaled back by 1/2, matches exactly); time: neighbour 3 has the query's time of day 3 days earlier; type:
+    B and C share the query's vessel_cat, the tie goes to B (appeared first). largest picks A and misses."""
+    import diag_errors as DE
+    OBS, pred = 3, 10
+    body = np.zeros((5, 4, 2))
+    body[:, -1] = [[1000, 0], [1000, 10], [1000, 20], [0, 1000], [-1000, 0]]
+    qp = np.array([[-200.0, 0], [-100, 10], [0, 0]])
+    past = np.full((5, OBS, 2), 900.0)
+    past[3] = qp * [[2, 1]]
+    past[4] = qp            # neighbour 4 (speed 2) has the query's past unscaled: it wins only without the speed ratio
+    ok = np.ones((5, OBS), bool)
+    t_end = np.array([600 + 720, 600 + 720, 600 + 720, 600 - 3 * 1440, 600 + 300]) + pred
+    bank = {"body": body, "speed": np.array([1.0, 1, 1, 2, 2]), "past": past, "past_ok": ok, "t_end": t_end}
+    nb = -np.ones((1, 16), int)
+    nb[0, :5] = [0, 1, 2, 3, 4]
+    ids = np.arange(1)
+    index = {"window_id": ids, "nb": nb, "speed": np.ones(1), "t0": np.array([600])}
+    sp = DE.spread(index, bank, ids, np.array([[0.0, 1000.0]]), qp[None], np.ones((1, OBS), bool),
+                   np.array(["cargo"]), np.array(["pleasure"] * 3 + ["cargo"] * 2), pred)
+    assert sp["branches"][0] == 3 and sp["hit_largest"][0] == 0 and abs(sp["sel_largest"][0] - np.hypot(1000, 990)) < 1e-9
+    for x in ("past", "time", "type"):
+        assert sp[f"hit_{x}"][0] == 1 and abs(sp[f"sel_{x}"][0]) < 1e-9, x
+    df = pd.DataFrame({"covered": "yes", "branches": [2, 3, 3, 5], "mmsi": [1, 2, 3, 4], "fde_switch": 80.0,
+                       **{f"sel_{x}": v for x, v in zip(DE.SELECTORS, (100.0, 50.0, 100.0, 120.0))},
+                       **{f"hit_{x}": v for x, v in zip(DE.SELECTORS, (0.0, 1.0, 0.0, 0.0))}})
+    t = DE.selector_table(df)
+    assert t["2"]["n"] == 1 and t["3+"]["n"] == 3 and t["3+"]["past"]["hit"] == 1.0
+    assert t["3+"]["past"]["minus_largest"] == [-50.0, -50.0, -50.0] and t["3+"]["type"]["minus_switch"][0] == 40.0
+
+
 if __name__ == "__main__":
     k = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else ""
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f) and k in n]
