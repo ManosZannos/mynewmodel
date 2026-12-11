@@ -1367,6 +1367,37 @@ def test_final_seed_of_reads_memory_dir_tags():
     assert F5.seed_of("r/m5a_a_b_vessel_test_s1_windows.parquet") == 1 and F5.seed_of("r/lstm_a_b_vessel_val_s0.pt") == 0
 
 
+
+def test_paper_tables_t4_month_knn_and_stale_rows():
+    """paper_tables v0.3 T4: another month is named in the region label, knn_mean and switch - knn_mean are reported
+    when present, and the stale-memory directory adds its own row."""
+    import paper_tables as PT
+    import phase5_final as F5
+    d = Path(tempfile.mkdtemp())
+    try:
+        rng = np.random.default_rng(3)
+        n, seeds = 100, [0, 1, 2]
+        df = pd.DataFrame({"window_id": np.arange(n), "mmsi": np.repeat(np.arange(10), 10), "tier_cv": "easy",
+                           "scene_group": "open", "vessel_cat": "cargo", "nonoverlap": 1, "fde_cv": 100.0,
+                           "fde_knn_mean": 75.0})
+        for s in seeds:
+            df[f"n_nb_s{s}"], df[f"g_s{s}"] = np.where(np.arange(n) % 2, 2, 0), 0.5
+            for arm, base in (("agree", 50.0), ("final", 80.0), ("m0", 90.0), ("lstm", 95.0)):
+                df[f"fde_{arm}_s{s}"] = base + s + rng.normal(0, 1, n)
+        df = F5.add_switch(df, seeds)
+        for sub in ("main", "stale"):
+            (d / sub).mkdir()
+            df.to_parquet(d / sub / "final_sf_2025-12_x_vessel_test.parquet", index=False)
+            (d / sub / "final_sf_2025-12_x_vessel_test.json").write_text(
+                json.dumps({"args": {"build": "dataset/sf_2025-12_x"}, "seeds": seeds}), encoding="utf-8")
+        t4 = PT.t4(str(d / "main"), str(d / "stale"))
+        assert list(t4["region"]) == ["sf 2025-12", "sf 2025-12 (memory 2025-03)"]
+        assert (t4["knn_mean"] == 75.0).all() and t4.iloc[0]["switch − knn_mean"].startswith("-")
+        assert PT.region_label("dataset/hrd_2025-03_c5559873") == "hrd" and PT.region_label("dataset/sf_x") == "sf"
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 if __name__ == "__main__":
     k = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else ""
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f) and k in n]

@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import glob
 import json
+import re
 from pathlib import Path
 
 import numpy as np
@@ -25,10 +26,11 @@ import pandas as pd
 
 import phase5_final as F5
 
-VERSION = "paper-tables-v0.2"      # v0.2: T5 (val ablations), T6 (data quantity, val)
+VERSION = "paper-tables-v0.3"      # v0.3: spec §12.22 builds, T4 knn_mean / month / stale-memory rows; v0.2: T5, T6
 SOURCES = ("dma", "noaa", "piraeus", "norway")
-BUILDS = ("sf_2025-03_4f1af1af", "socal_2025-03_b19c45d7", "houston_2025-03_7bfeb419",
-          "nynj_2025-03_e1f297e0", "miss_2025-03_84fad9f6")
+BUILDS = ("sf_2025-03_4f1af1af", "socal_2025-03_b19c45d7", "houston_2025-03_7bfeb419",          # [1] = SoCal (training)
+          "nynj_2025-03_e1f297e0", "miss_2025-03_84fad9f6",
+          "hrd_2025-03_c5559873", "fla_2025-03_d9544484", "pnw_2025-03_9eba75fa", "sf_2025-12_4f1af1af")   # §12.22
 
 # EnvShip arXiv 2606.15240 v2 (Table 3, §5.1, Table 5) and the authors' HF model card (not peer-reviewed), spec §12.21
 PUBLISHED = {  # source: (best paper ADE, its model, paper DR or None, HF card EnvShip-PhysFuse ADE)
@@ -70,7 +72,7 @@ def t1(dataset_root, envship_root, final_dir):
         fn = json.loads((d / "stageF" / "stageF_meta.json").read_text(encoding="utf-8"))["funnel"]
         jf = Path(final_dir) / f"final_{b}_vessel_test.parquet"
         cov = float((pd.read_parquet(jf, columns=["covered"])["covered"] == "yes").mean()) if jf.exists() else None
-        rows.append({"data": b.split("_")[0], "train windows": mf["train"]["windows"], "train vessels": mf["train"]["vessels"],
+        rows.append({"data": region_label(b), "train windows": mf["train"]["windows"], "train vessels": mf["train"]["vessels"],
                      "val windows": mf["val"]["windows"], "test windows": mf["test"]["windows"],
                      "test headline": mf["test"]["headline"], "test vessels": mf["test"]["vessels"],
                      "memory windows": fn["memory"], "memory vessels": fn["memory_vessels"],
@@ -119,20 +121,34 @@ def t3(envship_dir):
     return pd.DataFrame(rows)
 
 
-def t4(final_dir):
+def region_label(build):
+    """'sf' for sf_2025-03_x (main month), 'sf 2025-12' for another month."""
+    parts = Path(build).name.split("_")
+    month = parts[1] if len(parts) > 1 and re.fullmatch(r"\d{4}-\d{2}", parts[1]) else "2025-03"
+    return parts[0] + ("" if month == "2025-03" else f" {month}")
+
+
+def t4(final_dir, stale_dir=None):
     rows = []
-    for f in sorted(glob.glob(f"{final_dir}/final_*_vessel_test.json")):
+    files = [(f, "") for f in sorted(glob.glob(f"{final_dir}/final_*_vessel_test.json"))]
+    if stale_dir:
+        files += [(f, " (memory 2025-03)") for f in sorted(glob.glob(f"{stale_dir}/final_*_vessel_test.json"))]
+    for f, note in files:
         res = json.loads(Path(f).read_text(encoding="utf-8"))
         df = pd.read_parquet(Path(f).with_suffix(".parquet"))
         seeds = res["seeds"]
         r = F5.judge_region(df, seeds)
         d = df[(df["seen_mmsi"] == 0).to_numpy()] if r["primary"] == "unseen" else df
-        row = {"region": Path(res["args"]["build"]).name.split("_")[0], "set": r["primary"], "windows": len(d),
+        row = {"region": region_label(res["args"]["build"]) + note, "set": r["primary"], "windows": len(d),
                "vessels": int(d["mmsi"].nunique()), "coverage": r["gate"]["coverage"], "CV": round(float(d["fde_cv"].mean()), 1)}
         for arm, label in (("lstm", "LSTM"), ("m0", "M0"), ("final", "Phase 3 final"), ("agree", "memory"), ("switch", "switch")):
             row[label] = pm([d[f"fde_{arm}_s{s}"].mean() for s in seeds])
         for b, v in r["sets"][r["primary"]]["vs"].items():
             row[f"switch − {b}"] = f"{v['mean']:+.1f} ± {v['se']:.1f} (z {v['z']}, CI {v['vessel_boot_ci95']})"
+        if "fde_knn_mean" in d:
+            v = r["switch_minus_knn"]
+            row["knn_mean"] = round(float(d["fde_knn_mean"].mean()), 1)
+            row["switch − knn_mean"] = f"{v['mean']:+.1f} ± {v['se']:.1f} (CI {v['vessel_boot_ci95']})"
         row["easy: switch − CV"] = r.get("easy_switch_minus_cv")
         rows.append(row)
     return pd.DataFrame(rows)
@@ -188,7 +204,8 @@ def main(argv=None):
     ap.add_argument("--dataset_root", default="dataset")
     ap.add_argument("--envship_root", default="data/envship")
     ap.add_argument("--envship_dir", default="reports/envship")
-    ap.add_argument("--final_dir", default="reports/phase5_final")
+    ap.add_argument("--final_dir", default="reports/phase5_final_paper")
+    ap.add_argument("--stale_dir", default="reports/phase5_final_paper_stale")
     ap.add_argument("--ceiling_dir", default="reports/phase5")
     ap.add_argument("--model_dir", default="reports/phase5_model")
     ap.add_argument("--agree_dir", default="reports/phase5_agree")
@@ -198,7 +215,7 @@ def main(argv=None):
     out = Path(a.out_dir)
     out.mkdir(parents=True, exist_ok=True)
     tables = {"T1 data": t1(a.dataset_root, a.envship_root, a.final_dir), "T2 EnvShip test": t2(a.envship_dir),
-              "T3 DMA strata (EnvShip Table 3 columns)": t3(a.envship_dir), "T4 our regions, test (FDE m)": t4(a.final_dir),
+              "T3 DMA strata (EnvShip Table 3 columns)": t3(a.envship_dir), "T4 our regions, test (FDE m)": t4(a.final_dir, a.stale_dir),
               "T5 ablations, val (FDE m)": t5(a.ceiling_dir, a.model_dir, a.agree_dir),
               "T6 data quantity, val (FDE m)": t6(a.step4)}
     md = [f"<!-- {VERSION} -->"]
