@@ -8,6 +8,10 @@ seeds, από το diag_errors.load_region)· στο EnvShip το Q4 του ADE 
 πρόδρομη ένδειξη στο ιστορικό (γνωστή στο t0), είδος κίνησης. Ανά περιγραφή: μερίδιο παραθύρων, μερίδιο μάζας
 σφάλματος, μέσο σφάλμα· πίνακας είδος κίνησης × πρόδρομη ένδειξη· ετυμηγορία του κανόνα (ναι έναντι όχι).
 
+v0.3 (βήμα 1στ): CTRV (σταθερός ρυθμός στροφής και ταχύτητα από τα 4 τελευταία διαθέσιμα σημεία) έναντι του μοντέλου
+στα ακάλυπτα δύσκολα (όλα και με πρόδρομη ένδειξη, vessel bootstrap)· συχνότητα της πρόδρομης ένδειξης σε όλο το val ανά
+δυσκολία, με P(στροφή ≥ 45° | ναι / όχι).
+
     python diag_maneuvers.py            # → reports/diag/diag_maneuvers.json
 """
 from __future__ import annotations
@@ -22,7 +26,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-VERSION = "diag-maneuvers-v0.2"   # v0.2: precursor over the last 4 available past points (v0.1: last 4 grid points, ~all unavailable in our causal loader)
+VERSION = "diag-maneuvers-v0.3"   # v0.3: CTRV vs model, precursor base rate over all val; v0.2: precursor over the last 4 available past points (v0.1: last 4 grid points, ~all unavailable in our causal loader)
 KN = 1852.0 / 60.0                       # 1 kn in m/min
 STILL = 10.0                             # m per minute: below this a segment has no direction
 TURN_BINS, TURN_LAB = [0, 15, 45, 90, 180.001], ["<15", "15-45", "45-90", ">=90"]
@@ -33,6 +37,69 @@ COLS = ("turn", "speed_change", "slow", "precursor", "maneuver")
 
 def _ang(v):
     return np.degrees(np.arctan2(v[..., 1], v[..., 0]))
+
+
+def _last4(past, past_ok):
+    """The last 4 available past points (n, 4, 2), whether all 4 exist, and the index of the last one (v0.2: our
+    causal loader leaves the grid points after the last report unavailable)."""
+    last = past_ok.shape[1] - 1 - np.argmax(past_ok[:, ::-1], axis=1)
+    idx = np.clip(last[:, None] + np.arange(-3, 1), 0, None)
+    p = np.take_along_axis(past, idx[..., None], axis=1)
+    return p, np.take_along_axis(past_ok, idx, axis=1).all(1) & (last >= 3), last
+
+
+def ctrv(past, past_ok, pred):
+    """Constant turn rate and speed from the last 4 available points (course frame, m, minute grid): ω = (course of the
+    last segment − course of the first) / 2 min, v = length of the last segment; from the last available point, one
+    step per minute, the course of each minute ω more than the one before. Returns (n, pred, 2) at t0 + 1 … pred
+    min; NaN where a point is missing or a segment moves < STILL m/min."""
+    n, obs = past_ok.shape
+    p, ok, last = _last4(past, past_ok)
+    s1, s3 = p[:, 1] - p[:, 0], p[:, 3] - p[:, 2]
+    ok &= (np.linalg.norm(s1, axis=1) >= STILL) & (np.linalg.norm(s3, axis=1) >= STILL)
+    a1, a3 = np.arctan2(s1[:, 1], s1[:, 0]), np.arctan2(s3[:, 1], s3[:, 0])
+    w = ((a3 - a1 + np.pi) % (2 * np.pi) - np.pi) / 2
+    v = np.linalg.norm(s3, axis=1)
+    lead = obs - 1 - last                                  # minutes from the last available point to t0
+    pos, out = p[:, 3].astype(float).copy(), np.full((n, pred, 2), np.nan)
+    for m in range(1, obs + pred):
+        h = a3 + w * m
+        pos = pos + v[:, None] * np.c_[np.cos(h), np.sin(h)]
+        k = m - lead - 1                                   # index of t0 + (m − lead) min in the output
+        sel = (k >= 0) & (k < pred)
+        out[sel, k[sel]] = pos[sel]
+    out[~ok] = np.nan
+    return out
+
+
+def base_rate(d, by):
+    """Per value of `by`: share of precursor yes / no / —, and P(turn >= 45° | yes) vs P(turn >= 45° | no)."""
+    rows = []
+    for v, g in d.groupby(by, sort=True):
+        t45 = g["maneuver"] == "turn>=45"
+        rows.append({"cell": str(v), "n": int(len(g)),
+                     **{k: round(float((g["precursor"] == k).mean()), 4) for k in ("yes", "no", "—")},
+                     "p_turn45_yes": round(float(t45[g["precursor"] == "yes"].mean()), 4) if (g["precursor"] == "yes").any() else None,
+                     "p_turn45_no": round(float(t45[g["precursor"] == "no"].mean()), 4) if (g["precursor"] == "no").any() else None})
+    return rows
+
+
+def ctrv_compare(d):
+    """CTRV − model (column ctrv_err − err) with a 95% vessel-bootstrap interval, over all rows with a CTRV and over
+    those with precursor yes."""
+    import phase5_ceiling as C
+    out = {}
+    for name, m in (("all", np.ones(len(d), bool)), ("yes", (d["precursor"] == "yes").to_numpy())):
+        g = d[m & np.isfinite(d["ctrv_err"]).to_numpy()]
+        if not len(g):
+            out[name] = None
+            continue
+        diff = (g["ctrv_err"] - g["err"]).to_numpy()
+        lo, hi = C.boot_ci(diff, g["mmsi"].to_numpy())
+        out[name] = {"n": int(len(g)), "of": int(m.sum()), "model": round(float(g["err"].mean()), 1),
+                     "ctrv": round(float(g["ctrv_err"].mean()), 1), "diff": [round(float(diff.mean()), 1), round(lo, 1), round(hi, 1)],
+                     "ctrv_better_share": round(float((diff < 0).mean()), 4)}
+    return out
 
 
 def describe(body, past, past_ok, speed):
@@ -46,11 +113,7 @@ def describe(body, past, past_ok, speed):
     fut_speed = np.linalg.norm(np.diff(path, axis=1), axis=-1).sum(1) / pred
     with np.errstate(divide="ignore", invalid="ignore"):
         ratio = np.where(speed >= 1.0, fut_speed / speed, np.nan)
-    # last 4 available points (v0.2): our causal loader leaves the grid points after the last report unavailable
-    last = past_ok.shape[1] - 1 - np.argmax(past_ok[:, ::-1], axis=1)
-    idx = np.clip(last[:, None] + np.arange(-3, 1), 0, None)
-    p = np.take_along_axis(past, idx[..., None], axis=1)
-    win_ok = np.take_along_axis(past_ok, idx, axis=1).all(1) & (last >= 3)
+    p, win_ok, _ = _last4(past, past_ok)
     s1, s3 = p[:, 1] - p[:, 0], p[:, 3] - p[:, 2]
     l1, l3 = np.linalg.norm(s1, axis=1), np.linalg.norm(s3, axis=1)
     dang = np.abs((_ang(s3) - _ang(s1) + 180) % 360 - 180)
@@ -97,16 +160,21 @@ def ours(a):
     out = {}
     for b in DE.REGIONS:
         df, _ = DE.load_region(b, a.ceil_dir, a.agree_dir)
-        sel = df[(df["covered"] == "no") & (df["tier_cv"].astype(str) == "hard")].reset_index(drop=True)
         build = str(Path(a.dataset_root) / b)
         wq = C.split_windows(build, a.manifest, "val")
-        wq = wq[wq["window_id"].isin(sel["window_id"])].reset_index(drop=True)
-        if not np.array_equal(wq["window_id"].to_numpy(), sel["window_id"].to_numpy()):
+        wq = wq[wq["headline"] == 1].reset_index(drop=True)
+        if not np.array_equal(wq["window_id"].to_numpy(), df["window_id"].to_numpy()):
             raise AssertionError(f"{b}: τα παράθυρα δεν ευθυγραμμίζονται")
         q = C.states(LD.load_rows(build, BL.shore_dir_of(build)), wq)
         d = describe(q["body"], q["past"], q["past_ok"], q["speed"])
-        d["err"], d["cv"], d["scene"] = sel["fde_final"].to_numpy(), sel["fde_cv"].to_numpy(), sel["scene_group"].astype(str).to_numpy()
-        out[b] = summarize(d, len(df), "FDE Φ3")
+        d["tier"] = df["tier_cv"].astype(str).to_numpy()
+        br = base_rate(d, "tier")
+        cp = ctrv(q["past"], q["past_ok"], q["body"].shape[1])
+        d["ctrv_err"] = np.linalg.norm(cp[:, -1] - q["body"][:, -1], axis=1)
+        d["err"], d["cv"], d["scene"] = df["fde_final"].to_numpy(), df["fde_cv"].to_numpy(), df["scene_group"].astype(str).to_numpy()
+        d["mmsi"] = df["mmsi"].to_numpy()
+        keep = ((df["covered"] == "no") & (df["tier_cv"].astype(str) == "hard")).to_numpy()
+        out[b] = summarize(d[keep].reset_index(drop=True), len(df), "FDE Φ3", br)
     return out
 
 
@@ -128,17 +196,28 @@ def envship(a):
         d["err"] = m0
         lab = ER.labels(a.envship_root, src, "val", ids)
         d["scene"] = lab["scene_type"].astype(str).to_numpy() if "scene_type" in lab else "n/a"
+        d["tier"] = pd.qcut(m0, 4, labels=["Q1", "Q2", "Q3", "Q4"]).astype(str)
+        br = base_rate(d, "tier")
+        import phase3 as P3
+        cp = ER.to_20s(P3.rot(ctrv(s["past"], s["past_ok"], s["body"].shape[1]), -s["th"]))
+        d["ctrv_err"] = np.linalg.norm(cp - ev["fut20"], axis=-1).mean(1)
+        d["mmsi"] = ev["meta"]["mmsi"].to_numpy()
         keep = (nnb == 0) & (m0 > np.quantile(m0, 0.75))
-        out[src] = summarize(d[keep].reset_index(drop=True), len(d), "ADE M0")
+        out[src] = summarize(d[keep].reset_index(drop=True), len(d), "ADE M0", br)
     return out
 
 
-def summarize(d, n_all, what):
-    r = {"n": int(len(d)), "share_of_val": round(len(d) / n_all, 4), "error": what,
+def summarize(d, n_all, what, br=None):
+    r = {"n": int(len(d)), "share_of_val": round(len(d) / n_all, 4), "error": what, "base_rate": br,
+         "ctrv": ctrv_compare(d),
          **{c: table(d, c) for c in (*COLS, "scene")},
          "maneuver_x_precursor": table(d.assign(mp=d["maneuver"] + " | " + d["precursor"]), "mp"),
          "verdict": verdict(d)}
     return r
+
+
+def _pc(x):
+    return "—" if x is None else f"{x:.1%}"
 
 
 def show(name, r):
@@ -148,6 +227,13 @@ def show(name, r):
     for c in (*COLS, "scene", "maneuver_x_precursor"):
         print(f"  {c}: " + " | ".join(f"{x['cell']} {x['share_windows']:.0%}→{x['share_error']:.0%} ({x['err']}"
                                       + (f" / CV {x['cv']}" if "cv" in x else "") + ")" for x in r[c]))
+    for k, x in r["ctrv"].items():
+        if x:
+            print(f"  CTRV, πρόδρομη {k}: n={x['n']:,}/{x['of']:,} | μοντέλο {x['model']} | CTRV {x['ctrv']} | "
+                  f"CTRV − μοντέλο {x['diff'][0]} [{x['diff'][1]}, {x['diff'][2]}] | CTRV καλύτερη στο {x['ctrv_better_share']:.0%}")
+    print("  συχνότητα πρόδρομης (όλο το val): " + " | ".join(
+        f"{x['cell']} ναι {x['yes']:.0%} όχι {x['no']:.0%} — {x['—']:.0%}, P(στροφή≥45|ναι) {_pc(x['p_turn45_yes'])} "
+        f"vs |όχι {_pc(x['p_turn45_no'])}" for x in r["base_rate"]))
 
 
 def main(argv=None):
@@ -168,6 +254,10 @@ def main(argv=None):
     vs = [r["verdict"]["model"] for p in ("ours", "envship") for r in res[p].values()]
     print(f"\n=== κανόνας: «μοντέλο κίνησης» σε {sum(vs)}/{len(vs)} → "
           f"{'μοντέλο κίνησης' if sum(vs) > len(vs) / 2 else 'περιβάλλον'}")
+    k = sum(r["ctrv"]["yes"] is not None and r["ctrv"]["yes"]["diff"][2] < 0 for r in res["ours"].values())
+    res["verdict_ctrv"] = {"regions": k, "proven": k >= 3}
+    print(f"=== κανόνας CTRV: καλύτερη από το Φ3 στα «ναι» (άνω όριο < 0) σε {k}/{len(res['ours'])} περιοχές μας → "
+          f"{'περιθώριο αποδεδειγμένο' if k >= 3 else 'όχι'}")
     try:
         res["commit"] = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True, stderr=subprocess.DEVNULL).strip()
     except Exception:  # noqa: BLE001

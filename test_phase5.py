@@ -1603,6 +1603,33 @@ def test_diag_maneuvers_precursor_uses_last_available_points():
     d = DM.describe(body, past, ok, np.full(2, v))
     assert list(d["precursor"]) == ["yes", "—"]
 
+
+def test_diag_maneuvers_ctrv_base_rate_and_compare():
+    """v0.3: a vessel turning 10°/min at 300 m/min (one step per minute) is continued exactly by the CTRV, also when
+    its last 2 grid points are unavailable; a straight vessel gives a straight line; a still one gives NaN. base_rate
+    gives the precursor shares and P(turn >= 45 | yes / no) per stratum; ctrv_compare the CTRV − model difference."""
+    import diag_maneuvers as DM
+    O, P, v, w = 10, 10, 300.0, np.radians(10)
+    h = np.radians(20) + w * np.arange(O + P)
+    tr = np.vstack([[0.0, 0.0], np.cumsum(v * np.c_[np.cos(h), np.sin(h)], axis=0)])[: O + P]
+    tr -= tr[O - 1]
+    past = np.stack([tr[:O], tr[:O], np.c_[v * np.arange(-O + 1, 1), np.zeros(O)], np.zeros((O, 2))])
+    ok = np.ones((4, O), bool)
+    ok[1, -2:] = False
+    past[1, -2:] = 0.0
+    out = DM.ctrv(past, ok, P)
+    assert np.allclose(out[0], tr[O:]) and np.allclose(out[1], tr[O:])
+    assert np.allclose(out[2], np.c_[v * np.arange(1, P + 1), np.zeros(P)]) and np.isnan(out[3]).all()
+    d = pd.DataFrame({"tier": ["a", "a", "a", "b"], "precursor": ["yes", "yes", "no", "—"],
+                      "maneuver": ["turn>=45", "straight", "turn>=45", "straight"],
+                      "err": [100.0, 100, 100, 100], "ctrv_err": [40.0, 60, 200, np.nan], "mmsi": [1, 2, 3, 4]})
+    br = {r["cell"]: r for r in DM.base_rate(d, "tier")}
+    assert br["a"]["yes"] == round(2 / 3, 4) and br["a"]["p_turn45_yes"] == 0.5 and br["a"]["p_turn45_no"] == 1.0
+    assert br["b"]["—"] == 1.0 and br["b"]["p_turn45_yes"] is None
+    c = DM.ctrv_compare(d)
+    assert c["all"]["n"] == 3 and c["all"]["of"] == 4 and c["yes"]["diff"] == [-50.0, -60.0, -40.0]
+    assert c["yes"]["ctrv_better_share"] == 1.0
+
 if __name__ == "__main__":
     k = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else ""
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f) and k in n]
