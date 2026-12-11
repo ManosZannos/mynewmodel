@@ -1548,6 +1548,41 @@ def test_diag_errors_branch_selectors():
     assert t["3+"]["past"]["minus_largest"] == [-50.0, -50.0, -50.0] and t["3+"]["type"]["minus_switch"][0] == 40.0
 
 
+
+def test_diag_maneuvers_describe_and_verdict():
+    """diag_maneuvers (spec §12.23 step 1e): synthetic windows in the course frame, 300 m/min at t0.
+    0 straight and steady, no precursor; 1 turns 60° in the last minutes → turn>=45; 2 slows to ~0.4 of the speed →
+    decelerate (speed_change <0.5); 3 already turning 10°/min in the past → precursor yes; 4 a past point missing →
+    precursor —; 5 at 30 m/min → slow <2kn. Error mass split by precursor decides the verdict."""
+    import diag_maneuvers as DM
+    n, P, O, v = 6, 10, 10, 300.0
+    k = np.arange(1, P + 1, dtype=float)
+    body = np.zeros((n, P, 2))
+    body[:, :, 0] = v * k
+    a = np.radians(60)
+    body[1, 7:] = body[1, 6] + v * np.arange(1, 4)[:, None] * [np.cos(a), np.sin(a)]
+    body[2, :, 0] = np.cumsum(v * 0.4 * np.ones(P))
+    body[5, :, 0] = 30 * k
+    j = np.arange(-O + 1, 1, dtype=float)
+    past = np.zeros((n, O, 2))
+    past[:, :, 0] = v * j
+    past[5, :, 0] = 30 * j
+    h = np.radians(10 * j)                                 # heading turns 10°/min, reaching 0 at t0
+    past[3] = np.cumsum(np.c_[np.cos(h), np.sin(h)] * v, axis=0)
+    past[3] -= past[3, -1]
+    ok = np.ones((n, O), bool)
+    ok[4, -2] = False
+    d = DM.describe(body, past, ok, np.array([v, v, v, v, v, 30.0]))
+    assert list(d["turn"]) == ["<15", "45-90", "<15", "<15", "<15", "<15"]
+    assert list(d["maneuver"]) == ["straight", "turn>=45", "decelerate", "straight", "straight", "straight"]
+    assert d["speed_change"][2] == "<0.5" and d["speed_change"][0] == "0.8-1.25"
+    assert list(d["precursor"]) == ["no", "no", "no", "yes", "—", "no"]
+    assert list(d["slow"]) == [">=2kn"] * 5 + ["<2kn"]
+    d["err"] = [1.0, 1, 1, 10, 1, 1]
+    assert DM.verdict(d)["model"] and abs(sum(r["share_error"] for r in DM.table(d, "maneuver")) - 1) < 1e-3
+    d["err"] = [10.0, 1, 1, 1, 1, 1]
+    assert not DM.verdict(d)["model"]
+
 if __name__ == "__main__":
     k = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else ""
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f) and k in n]
