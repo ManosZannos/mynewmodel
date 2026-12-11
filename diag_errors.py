@@ -8,10 +8,14 @@ diag_errors.py — πού χάνει το τελικό μοντέλο (διακ�
      αριθμό κλάδων. Τελικά σημεία των γειτόνων από το stageF (body στο πλαίσιο της πορείας, διαμήκης × λόγο ταχύτητας
      query / μνήμης, όπως το knn_mean)· διασπορά = μέση απόσταση από το κέντρο τους· εγκάρσια / διαμήκης = τυπική
      απόκλιση κάθε συνιστώσας· κλάδοι = άπληστη ομαδοποίηση των τελικών σημείων με ακτίνα BRANCH_M (σταθερή)
+     v0.2, oracle κλάδου: κάθε κλάδος προβλέπει το μέσο τελικό σημείο των μελών του· κρατιέται ο κλάδος πιο κοντά στο
+     πραγματικό τελικό σημείο (πλαίσιο της πορείας, από το C.states όπως το stageF). Δίκαιο όριο ενός επιλογέα κλάδου:
+     επιλογή ανάμεσα σε 1–4 δρόμους, όχι στον καλύτερο από έως 16 γείτονες. Έλεγχοι: ο καλύτερος γείτονας ξαναϋπολογισμένος
+     = fde_knn_best· με 1 κλάδο το oracle κλάδου = fde_knn_mean
 
 Είσοδοι ανά περιοχή (μόνο val, κύρια μετρική): reports/phase5/ceiling_<B>_vessel_val_gap24h.parquet (CV, τελικό Φ3
 ανά seed, knn_mean, knn_best, στρώματα), reports/phase5_agree/m5a_<S>_<B>_vessel_val_s?_windows.parquet (agree,
-g, n_nb), dataset/<B>/stageF (index.npz, bank.npz). Έλεγχος: το μέσο FDE του διακόπτη ταυτίζεται με το judge_switch.json.
+g, n_nb), dataset/<B>/stageF (index.npz, bank.npz), dataset/<B> (γραμμές και παράθυρα val, για το πραγματικό μέλλον). Έλεγχος: το μέσο FDE του διακόπτη ταυτίζεται με το judge_switch.json.
 
     python diag_errors.py            # → reports/diag/diag_errors.json
 """
@@ -27,7 +31,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-VERSION = "diag-errors-v0.1.1"
+VERSION = "diag-errors-v0.2"   # v0.2: branch oracle; v0.1.1: stageF arrays read once
 S = "socal_2025-03_b19c45d7"
 REGIONS = (S, "houston_2025-03_7bfeb419", "nynj_2025-03_e1f297e0", "miss_2025-03_84fad9f6")
 BRANCH_M = 300.0          # endpoints closer than this to a branch centre belong to it (fixed before any result)
@@ -59,9 +63,24 @@ def load_region(b, ceil_dir, agree_dir):
     return df, seeds
 
 
-def spread(index, bank, window_ids):
+def query_ends(build, manifest, window_ids):
+    """True endpoint (m) of the val headline windows in the query's course frame, relative to its t0 position (the
+    frame of the stageF bank body), aligned with window_ids."""
+    import baselines as BL
+    import loader as LD
+    import phase5_ceiling as C
+    wq = C.split_windows(build, manifest, "val")
+    wq = wq[wq["headline"] == 1].reset_index(drop=True)
+    if not np.array_equal(wq["window_id"].to_numpy(), window_ids):
+        raise AssertionError(f"{build}: τα val παράθυρα δεν ευθυγραμμίζονται με το ceiling")
+    return C.states(LD.load_rows(build, BL.shore_dir_of(build)), wq)["body"][:, -1, :]
+
+
+def spread(index, bank, window_ids, truth=None):
     """Per window: neighbour endpoints (course frame, along-track × speed ratio) → dispersion (m, mean distance from
-    their centre), cross / along-track SD (m), number of branches (greedy, radius BRANCH_M); NaN / 0 without neighbours."""
+    their centre), cross / along-track SD (m), number of branches (greedy, radius BRANCH_M; a point joins the first
+    centre within the radius); NaN / 0 without neighbours. With truth (n, 2): FDE of the best neighbour (oracle_nb)
+    and of the best branch mean (oracle_branch)."""
     # each array read once: an NpzFile decompresses the whole array on every key access (v0.1 did that per window)
     wid = index["window_id"]
     r = np.searchsorted(wid, window_ids)
@@ -72,6 +91,9 @@ def spread(index, bank, window_ids):
     n = len(window_ids)
     out = {k: np.full(n, np.nan) for k in ("disp", "sd_cross", "sd_along")}
     out["branches"] = np.zeros(n, int)
+    near0 = np.empty(0, int)
+    if truth is not None:
+        out["oracle_nb"], out["oracle_branch"] = np.full(n, np.nan), np.full(n, np.nan)
     for i in np.flatnonzero((nb >= 0).any(1)):
         j = nb[i][nb[i] >= 0]
         e = end[j].copy()
@@ -79,11 +101,19 @@ def spread(index, bank, window_ids):
         out["disp"][i] = np.linalg.norm(e - e.mean(0), axis=1).mean()
         out["sd_along"][i], out["sd_cross"][i] = e.std(0)
         D = np.hypot(*(e[:, None, :] - e[None, :, :]).transpose(2, 0, 1))
-        centres = []
+        centres, lab = [], np.empty(len(e), int)
         for k in range(len(e)):
-            if not centres or D[k, centres].min() > BRANCH_M:
+            near = np.flatnonzero(D[k, centres] <= BRANCH_M) if centres else near0
+            if near.size:
+                lab[k] = near[0]
+            else:
+                lab[k] = len(centres)
                 centres.append(k)
         out["branches"][i] = len(centres)
+        if truth is not None:
+            out["oracle_nb"][i] = np.linalg.norm(e - truth[i], axis=1).min()
+            means = np.stack([e[lab == c].mean(0) for c in range(len(centres))])
+            out["oracle_branch"][i] = np.linalg.norm(means - truth[i], axis=1).min()
     return out
 
 
@@ -116,6 +146,11 @@ def gap_table(df, col, bins=None, labels=None):
                      "switch_minus_oracle": round(float((g["fde_switch"] - g["fde_knn_best"]).mean()), 1),
                      "share_gap": round(float((g["fde_switch"] - g["fde_knn_best"]).sum() / gap), 4),
                      "g": round(float(g["g"].mean()), 3)})
+        if "fde_oracle_branch" in d:
+            bg = (d["fde_switch"] - d["fde_oracle_branch"]).sum()
+            rows[-1].update({"oracle_branch": round(float(g["fde_oracle_branch"].mean()), 1),
+                             "switch_minus_oracle_branch": round(float((g["fde_switch"] - g["fde_oracle_branch"]).mean()), 1),
+                             "share_gap_branch": round(float((g["fde_switch"] - g["fde_oracle_branch"]).sum() / bg), 4)})
     return rows
 
 
@@ -124,11 +159,17 @@ def run(a):
     sw = json.loads(Path(a.switch_json).read_text(encoding="utf-8"))["regions"] if Path(a.switch_json).exists() else {}
     for b in REGIONS:
         df, seeds = load_region(b, a.ceil_dir, a.agree_dir)
+        ids = df["window_id"].to_numpy()
         sp = spread(np.load(Path(a.dataset_root) / b / "stageF" / "index.npz"),
-                    np.load(Path(a.dataset_root) / b / "stageF" / "bank.npz"), df["window_id"].to_numpy())
+                    np.load(Path(a.dataset_root) / b / "stageF" / "bank.npz"), ids,
+                    query_ends(str(Path(a.dataset_root) / b), a.manifest, ids))
         for k, v in sp.items():
             df[k] = v
+        df["fde_oracle_branch"] = df.pop("oracle_branch")
         cov = df[df["covered"] == "yes"]
+        one = cov["branches"] == 1
+        chk = {"max_abs_oracle_nb_vs_knn_best": round(float((cov["oracle_nb"] - cov["fde_knn_best"]).abs().max()), 3),
+               "max_abs_branch1_vs_knn_mean": round(float((cov.loc[one, "fde_oracle_branch"] - cov.loc[one, "fde_knn_mean"]).abs().max()), 3)}
         r = {"n": int(len(df)), "seeds": seeds, "switch": round(float(df["fde_switch"].mean()), 2),
              "judge_switch": sw.get(b, {}).get("fde"), "coverage": round(float((df["covered"] == "yes").mean()), 4),
              "A": {"covered_x_tier": budget(df, ["covered", "tier_cv"]),
@@ -137,16 +178,24 @@ def run(a):
                    "branches": gap_table(df, "branches", bins=[0, 1, 2, np.inf], labels=["1", "2", "3+"])},
              "covered": {"switch": round(float(cov["fde_switch"].mean()), 1), "oracle": round(float(cov["fde_knn_best"].mean()), 1),
                          "gap_mass_share_of_total_error": round(float((cov["fde_switch"] - cov["fde_knn_best"]).sum()
-                                                                      / df["fde_switch"].sum()), 4)}}
+                                                                      / df["fde_switch"].sum()), 4),
+                         "oracle_branch": round(float(cov["fde_oracle_branch"].mean()), 1),
+                         "branch_gap_mass_share_of_total_error": round(float((cov["fde_switch"] - cov["fde_oracle_branch"]).sum()
+                                                                             / df["fde_switch"].sum()), 4)},
+             "checks": chk}
         out["regions"][b] = r
         print(f"\n=== {b} (val, n={r['n']:,}, κάλυψη {r['coverage']:.1%}) διακόπτης {r['switch']} | judge_switch {r['judge_switch']}")
         print(f"  καλυμμένα: διακόπτης {r['covered']['switch']} | oracle {r['covered']['oracle']} | "
               f"χάσμα = {r['covered']['gap_mass_share_of_total_error']:.1%} της συνολικής μάζας σφάλματος")
+        print(f"  oracle κλάδου {r['covered']['oracle_branch']} | χάσμα κλάδου = "
+              f"{r['covered']['branch_gap_mass_share_of_total_error']:.1%} της μάζας | έλεγχοι {chk}")
         print("  A (καλυμμένα × tier): " + " | ".join(f"{x['cell']} {x['share_windows']:.0%}→{x['share_error']:.0%} "
                                                      f"({x['switch']} / Φ3 {x['final']} / CV {x['cv']})" for x in r["A"]["covered_x_tier"]))
         for k in ("dispersion", "cross_sd", "branches"):
             print(f"  Γ {k}: " + " | ".join(f"{x['group']} (≤{x['edge_m']}) n={x['n']:,} {x['switch']} vs oracle {x['oracle']} "
-                                           f"[χάσμα {x['switch_minus_oracle']}, {x['share_gap']:.0%}, g {x['g']}]" for x in r["C"][k]))
+                                           f"[χάσμα {x['switch_minus_oracle']}, {x['share_gap']:.0%}, g {x['g']}] "
+                                           f"κλάδου {x['oracle_branch']} [{x['switch_minus_oracle_branch']}, {x['share_gap_branch']:.0%}]"
+                                           for x in r["C"][k]))
     try:
         out["commit"] = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True, stderr=subprocess.DEVNULL).strip()
     except Exception:  # noqa: BLE001
@@ -166,6 +215,7 @@ def main(argv=None):
     ap.add_argument("--agree_dir", default="reports/phase5_agree")
     ap.add_argument("--switch_json", default="reports/phase5_agree/judge_switch.json")
     ap.add_argument("--out_dir", default="reports/diag")
+    ap.add_argument("--manifest", default="vessel")
     return run(ap.parse_args(argv))
 
 

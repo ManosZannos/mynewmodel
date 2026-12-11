@@ -1466,6 +1466,27 @@ def test_diag_errors_spread_reads_each_bank_array_once():
     assert np.isnan(sp["disp"][0]) and sp["branches"][0] == 0
 
 
+def test_diag_errors_branch_oracle():
+    """v0.2 branch oracle: each branch predicts the mean endpoint of its members, the best branch is kept; the best
+    single neighbour is kept too (oracle_nb). Two branches: A = {(1000,0), (1000,20)}, B = {(500,1000), (1000,1000) at
+    memory speed 2 → (500,1000)}; truth (1000,10) → branch A mean exactly (0 m), best neighbour 10 m; one branch →
+    oracle_branch = distance of the mean of all neighbours (= knn_mean FDE)."""
+    import diag_errors as DE
+    body = np.zeros((4, 10, 2))
+    body[:, -1] = [[1000, 0], [1000, 20], [500, 1000], [1000, 1000]]
+    bank = {"body": body, "speed": np.array([1.0, 1.0, 1.0, 2.0])}
+    nb = -np.ones((3, 16), int)
+    nb[0, :4] = [0, 1, 2, 3]
+    nb[2, :2] = [0, 1]
+    ids = np.arange(3)
+    truth = np.array([[1000.0, 10.0], [0.0, 0.0], [0.0, 0.0]])
+    sp = DE.spread({"window_id": ids, "nb": nb, "speed": np.ones(3)}, bank, ids, truth)
+    assert sp["branches"][0] == 2 and abs(sp["oracle_branch"][0]) < 1e-9 and abs(sp["oracle_nb"][0] - 10) < 1e-9
+    assert sp["branches"][2] == 1 and abs(sp["oracle_branch"][2] - np.hypot(1000, 10)) < 1e-9
+    assert np.isnan(sp["oracle_branch"][1]) and np.isnan(sp["oracle_nb"][1])
+    assert "oracle_branch" not in DE.spread({"window_id": ids, "nb": nb, "speed": np.ones(3)}, bank, ids)
+
+
 if __name__ == "__main__":
     k = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else ""
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f) and k in n]
