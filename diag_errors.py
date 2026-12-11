@@ -27,7 +27,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-VERSION = "diag-errors-v0.1"
+VERSION = "diag-errors-v0.1.1"
 S = "socal_2025-03_b19c45d7"
 REGIONS = (S, "houston_2025-03_7bfeb419", "nynj_2025-03_e1f297e0", "miss_2025-03_84fad9f6")
 BRANCH_M = 300.0          # endpoints closer than this to a branch centre belong to it (fixed before any result)
@@ -62,23 +62,27 @@ def load_region(b, ceil_dir, agree_dir):
 def spread(index, bank, window_ids):
     """Per window: neighbour endpoints (course frame, along-track × speed ratio) → dispersion (m, mean distance from
     their centre), cross / along-track SD (m), number of branches (greedy, radius BRANCH_M); NaN / 0 without neighbours."""
-    r = np.searchsorted(index["window_id"], window_ids)
-    if not np.array_equal(index["window_id"][np.minimum(r, len(index["window_id"]) - 1)], window_ids):
+    # each array read once: an NpzFile decompresses the whole array on every key access (v0.1 did that per window)
+    wid = index["window_id"]
+    r = np.searchsorted(wid, window_ids)
+    if not np.array_equal(wid[np.minimum(r, len(wid) - 1)], window_ids):
         raise AssertionError("το stageF δεν έχει όλα τα παράθυρα")
     nb, qs = index["nb"][r], index["speed"][r]
+    end, ms = bank["body"][:, -1, :].astype(float), bank["speed"].astype(float)
     n = len(window_ids)
     out = {k: np.full(n, np.nan) for k in ("disp", "sd_cross", "sd_along")}
     out["branches"] = np.zeros(n, int)
     for i in np.flatnonzero((nb >= 0).any(1)):
         j = nb[i][nb[i] >= 0]
-        e = bank["body"][j, -1, :].astype(float)
-        e[:, 0] *= qs[i] / bank["speed"][j]
+        e = end[j].copy()
+        e[:, 0] *= qs[i] / ms[j]
         out["disp"][i] = np.linalg.norm(e - e.mean(0), axis=1).mean()
         out["sd_along"][i], out["sd_cross"][i] = e.std(0)
+        D = np.hypot(*(e[:, None, :] - e[None, :, :]).transpose(2, 0, 1))
         centres = []
-        for p in e:
-            if not any(np.hypot(*(p - q)) <= BRANCH_M for q in centres):
-                centres.append(p)
+        for k in range(len(e)):
+            if not centres or D[k, centres].min() > BRANCH_M:
+                centres.append(k)
         out["branches"][i] = len(centres)
     return out
 

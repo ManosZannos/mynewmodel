@@ -1440,6 +1440,32 @@ def test_diag_errors_switch_budget_and_spread():
         shutil.rmtree(d, ignore_errors=True)
 
 
+def test_diag_errors_spread_reads_each_bank_array_once():
+    """An NpzFile decompresses the whole array on every key access: spread must read body / speed once, not once per
+    window (v0.1 did, and ran for hours on the real banks). Same results as before."""
+    import diag_errors as DE
+
+    class Npz(dict):
+        def __init__(self, *a):
+            super().__init__(*a); self.reads = 0
+        def __getitem__(self, k):
+            self.reads += 1; return dict.__getitem__(self, k)
+
+    rng = np.random.default_rng(0)
+    n, m = 50, 30
+    body = rng.normal(0, 1000, (m, 10, 2))
+    bank = Npz({"body": body, "speed": rng.uniform(1, 3, m)})
+    nb = rng.integers(0, m, (n, 16)); nb[::3] = -1
+    ids = np.arange(n)
+    index = Npz({"window_id": ids, "nb": nb, "speed": rng.uniform(1, 3, n)})
+    sp = DE.spread(index, bank, ids)
+    assert bank.reads <= 2 and index.reads <= 3, (bank.reads, index.reads)
+    i = 1
+    e = body[nb[i], -1].copy(); e[:, 0] *= index["speed"][i] / bank["speed"][nb[i]]
+    assert abs(sp["disp"][i] - np.linalg.norm(e - e.mean(0), axis=1).mean()) < 1e-9 and sp["branches"][i] >= 1
+    assert np.isnan(sp["disp"][0]) and sp["branches"][0] == 0
+
+
 if __name__ == "__main__":
     k = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else ""
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f) and k in n]
