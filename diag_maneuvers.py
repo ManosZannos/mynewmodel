@@ -22,7 +22,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-VERSION = "diag-maneuvers-v0.1"
+VERSION = "diag-maneuvers-v0.2"   # v0.2: precursor over the last 4 available past points (v0.1: last 4 grid points, ~all unavailable in our causal loader)
 KN = 1852.0 / 60.0                       # 1 kn in m/min
 STILL = 10.0                             # m per minute: below this a segment has no direction
 TURN_BINS, TURN_LAB = [0, 15, 45, 90, 180.001], ["<15", "15-45", "45-90", ">=90"]
@@ -46,14 +46,18 @@ def describe(body, past, past_ok, speed):
     fut_speed = np.linalg.norm(np.diff(path, axis=1), axis=-1).sum(1) / pred
     with np.errstate(divide="ignore", invalid="ignore"):
         ratio = np.where(speed >= 1.0, fut_speed / speed, np.nan)
-    p = past[:, -4:]
+    # last 4 available points (v0.2): our causal loader leaves the grid points after the last report unavailable
+    last = past_ok.shape[1] - 1 - np.argmax(past_ok[:, ::-1], axis=1)
+    idx = np.clip(last[:, None] + np.arange(-3, 1), 0, None)
+    p = np.take_along_axis(past, idx[..., None], axis=1)
+    win_ok = np.take_along_axis(past_ok, idx, axis=1).all(1) & (last >= 3)
     s1, s3 = p[:, 1] - p[:, 0], p[:, 3] - p[:, 2]
     l1, l3 = np.linalg.norm(s1, axis=1), np.linalg.norm(s3, axis=1)
     dang = np.abs((_ang(s3) - _ang(s1) + 180) % 360 - 180)
     with np.errstate(divide="ignore", invalid="ignore"):
         moving = (l1 >= STILL) & (l3 >= STILL)
         pre = np.where(moving, (dang / 2 > 2) | (np.abs(l3 / l1 - 1) > 0.2), (l1 >= STILL) != (l3 >= STILL))
-    known = past_ok[:, -4:].all(1) & ((l1 >= STILL) | (l3 >= STILL))
+    known = win_ok & ((l1 >= STILL) | (l3 >= STILL))
     d = pd.DataFrame({
         "turn": pd.cut(turn, TURN_BINS, labels=TURN_LAB, right=False).astype(object),
         "speed_change": pd.cut(ratio, SPEED_BINS, labels=SPEED_LAB, right=False).astype(object),

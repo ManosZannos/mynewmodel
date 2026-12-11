@@ -1583,6 +1583,26 @@ def test_diag_maneuvers_describe_and_verdict():
     d["err"] = [10.0, 1, 1, 1, 1, 1]
     assert not DM.verdict(d)["model"]
 
+
+def test_diag_maneuvers_precursor_uses_last_available_points():
+    """v0.2: our causal loader leaves the grid points after the last report unavailable (and zero). A vessel turning
+    10°/min whose last 2 grid points are unavailable must get precursor yes from its last 4 available points (v0.1
+    looked at the last 4 grid points and gave — for ~99% of our windows); too few available points give —."""
+    import diag_maneuvers as DM
+    O, v = 10, 300.0
+    j = np.arange(-O + 1, 1, dtype=float)
+    h = np.radians(10 * j)
+    tr = np.cumsum(np.c_[np.cos(h), np.sin(h)] * v, axis=0)
+    past = np.stack([tr - tr[-3], tr - tr[-3]])
+    ok = np.ones((2, O), bool)
+    ok[:, -2:] = False
+    ok[1, :-4] = False                                   # only 2 available points left
+    past[~ok] = 0.0
+    body = np.zeros((2, 10, 2))
+    body[:, :, 0] = v * np.arange(1, 11)
+    d = DM.describe(body, past, ok, np.full(2, v))
+    assert list(d["precursor"]) == ["yes", "—"]
+
 if __name__ == "__main__":
     k = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else ""
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f) and k in n]
