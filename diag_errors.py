@@ -12,6 +12,8 @@ diag_errors.py — πού χάνει το τελικό μοντέλο (διακ�
      πραγματικό τελικό σημείο (πλαίσιο της πορείας, από το C.states όπως το stageF). Δίκαιο όριο ενός επιλογέα κλάδου:
      επιλογή ανάμεσα σε 1–4 δρόμους, όχι στον καλύτερο από έως 16 γείτονες. Έλεγχοι: ο καλύτερος γείτονας ξαναϋπολογισμένος
      = fde_knn_best· με 1 κλάδο το oracle κλάδου = fde_knn_mean
+     v0.3: κατανομή του πλήθους κλάδων (1, 2, 3, 4, 5–8, 9–16)· oracle των 3 μεγαλύτερων κλάδων· επιλογέας χωρίς oracle
+     «μεγαλύτερος κλάδος» (ισοπαλία: ο κλάδος που εμφανίστηκε πρώτος, δηλαδή του καλύτερα βαθμολογημένου γείτονα)
 
 Είσοδοι ανά περιοχή (μόνο val, κύρια μετρική): reports/phase5/ceiling_<B>_vessel_val_gap24h.parquet (CV, τελικό Φ3
 ανά seed, knn_mean, knn_best, στρώματα), reports/phase5_agree/m5a_<S>_<B>_vessel_val_s?_windows.parquet (agree,
@@ -31,7 +33,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-VERSION = "diag-errors-v0.2"   # v0.2: branch oracle; v0.1.1: stageF arrays read once
+VERSION = "diag-errors-v0.3"   # v0.3: largest-branch selector, top-3 oracle, branch-count bins; v0.2: branch oracle; v0.1.1: stageF arrays read once
 S = "socal_2025-03_b19c45d7"
 REGIONS = (S, "houston_2025-03_7bfeb419", "nynj_2025-03_e1f297e0", "miss_2025-03_84fad9f6")
 BRANCH_M = 300.0          # endpoints closer than this to a branch centre belong to it (fixed before any result)
@@ -80,7 +82,8 @@ def spread(index, bank, window_ids, truth=None):
     """Per window: neighbour endpoints (course frame, along-track × speed ratio) → dispersion (m, mean distance from
     their centre), cross / along-track SD (m), number of branches (greedy, radius BRANCH_M; a point joins the first
     centre within the radius); NaN / 0 without neighbours. With truth (n, 2): FDE of the best neighbour (oracle_nb)
-    and of the best branch mean (oracle_branch)."""
+    and of the best branch mean (oracle_branch), the best of the 3 largest branches (oracle_top3) and of the largest
+    branch, chosen without the truth (largest_branch); size ties go to the branch that appeared first."""
     # each array read once: an NpzFile decompresses the whole array on every key access (v0.1 did that per window)
     wid = index["window_id"]
     r = np.searchsorted(wid, window_ids)
@@ -93,7 +96,8 @@ def spread(index, bank, window_ids, truth=None):
     out["branches"] = np.zeros(n, int)
     near0 = np.empty(0, int)
     if truth is not None:
-        out["oracle_nb"], out["oracle_branch"] = np.full(n, np.nan), np.full(n, np.nan)
+        for k in ("oracle_nb", "oracle_branch", "oracle_top3", "largest_branch"):
+            out[k] = np.full(n, np.nan)
     for i in np.flatnonzero((nb >= 0).any(1)):
         j = nb[i][nb[i] >= 0]
         e = end[j].copy()
@@ -113,7 +117,10 @@ def spread(index, bank, window_ids, truth=None):
         if truth is not None:
             out["oracle_nb"][i] = np.linalg.norm(e - truth[i], axis=1).min()
             means = np.stack([e[lab == c].mean(0) for c in range(len(centres))])
-            out["oracle_branch"][i] = np.linalg.norm(means - truth[i], axis=1).min()
+            dist = np.linalg.norm(means - truth[i], axis=1)
+            order = np.argsort(-np.bincount(lab), kind="stable")
+            out["oracle_branch"][i], out["oracle_top3"][i] = dist.min(), dist[order[:3]].min()
+            out["largest_branch"][i] = dist[order[0]]
     return out
 
 
@@ -151,6 +158,11 @@ def gap_table(df, col, bins=None, labels=None):
             rows[-1].update({"oracle_branch": round(float(g["fde_oracle_branch"].mean()), 1),
                              "switch_minus_oracle_branch": round(float((g["fde_switch"] - g["fde_oracle_branch"]).mean()), 1),
                              "share_gap_branch": round(float((g["fde_switch"] - g["fde_oracle_branch"]).sum() / bg), 4)})
+        if "fde_largest_branch" in d:
+            rows[-1].update({"share_covered": round(len(g) / len(d), 4),
+                             "oracle_top3": round(float(g["fde_oracle_top3"].mean()), 1),
+                             "largest_branch": round(float(g["fde_largest_branch"].mean()), 1),
+                             "switch_minus_largest": round(float((g["fde_switch"] - g["fde_largest_branch"]).mean()), 1)})
     return rows
 
 
@@ -165,7 +177,8 @@ def run(a):
                     query_ends(str(Path(a.dataset_root) / b), a.manifest, ids))
         for k, v in sp.items():
             df[k] = v
-        df["fde_oracle_branch"] = df.pop("oracle_branch")
+        for k in ("oracle_branch", "oracle_top3", "largest_branch"):
+            df[f"fde_{k}"] = df.pop(k)
         cov = df[df["covered"] == "yes"]
         one = cov["branches"] == 1
         chk = {"max_abs_oracle_nb_vs_knn_best": round(float((cov["oracle_nb"] - cov["fde_knn_best"]).abs().max()), 3),
@@ -175,13 +188,17 @@ def run(a):
              "A": {"covered_x_tier": budget(df, ["covered", "tier_cv"]),
                    **{s: budget(df, s) for s in ("scene_group", "vessel_cat")}},
              "C": {"dispersion": gap_table(df, "disp"), "cross_sd": gap_table(df, "sd_cross"),
-                   "branches": gap_table(df, "branches", bins=[0, 1, 2, np.inf], labels=["1", "2", "3+"])},
+                   "branches": gap_table(df, "branches", bins=[0, 1, 2, np.inf], labels=["1", "2", "3+"]),
+                   "branches_fine": gap_table(df, "branches", bins=[0, 1, 2, 3, 4, 8, 16],
+                                              labels=["1", "2", "3", "4", "5-8", "9-16"])},
              "covered": {"switch": round(float(cov["fde_switch"].mean()), 1), "oracle": round(float(cov["fde_knn_best"].mean()), 1),
                          "gap_mass_share_of_total_error": round(float((cov["fde_switch"] - cov["fde_knn_best"]).sum()
                                                                       / df["fde_switch"].sum()), 4),
                          "oracle_branch": round(float(cov["fde_oracle_branch"].mean()), 1),
                          "branch_gap_mass_share_of_total_error": round(float((cov["fde_switch"] - cov["fde_oracle_branch"]).sum()
-                                                                             / df["fde_switch"].sum()), 4)},
+                                                                             / df["fde_switch"].sum()), 4),
+                         "oracle_top3": round(float(cov["fde_oracle_top3"].mean()), 1),
+                         "largest_branch": round(float(cov["fde_largest_branch"].mean()), 1)},
              "checks": chk}
         out["regions"][b] = r
         print(f"\n=== {b} (val, n={r['n']:,}, κάλυψη {r['coverage']:.1%}) διακόπτης {r['switch']} | judge_switch {r['judge_switch']}")
@@ -195,6 +212,12 @@ def run(a):
             print(f"  Γ {k}: " + " | ".join(f"{x['group']} (≤{x['edge_m']}) n={x['n']:,} {x['switch']} vs oracle {x['oracle']} "
                                            f"[χάσμα {x['switch_minus_oracle']}, {x['share_gap']:.0%}, g {x['g']}] "
                                            f"κλάδου {x['oracle_branch']} [{x['switch_minus_oracle_branch']}, {x['share_gap_branch']:.0%}]"
+                                           for x in r["C"][k]))
+        print(f"  μεγαλύτερος κλάδος (χωρίς oracle) {r['covered']['largest_branch']} | oracle 3 μεγαλύτερων "
+              f"{r['covered']['oracle_top3']} | διακόπτης {r['covered']['switch']} (καλυμμένα)")
+        for k in ("branches", "branches_fine"):
+            print(f"  Δ {k}: " + " | ".join(f"{x['group']} {x['share_covered']:.0%}: διακόπτης {x['switch']} / μεγαλύτερος "
+                                           f"{x['largest_branch']} / top3 {x['oracle_top3']} / oracle κλάδου {x['oracle_branch']}"
                                            for x in r["C"][k]))
     try:
         out["commit"] = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True, stderr=subprocess.DEVNULL).strip()

@@ -1487,6 +1487,34 @@ def test_diag_errors_branch_oracle():
     assert "oracle_branch" not in DE.spread({"window_id": ids, "nb": nb, "speed": np.ones(3)}, bank, ids)
 
 
+def test_diag_errors_largest_branch_and_top3():
+    """v0.3: branches in order of appearance B {(1000,0)}, A {(0,0), (0,10), (0,20)}, C {(0,1000)}, D {(2000,2000)};
+    truth (2000,2000) → oracle_branch 0 (D), largest_branch = A (size 3, chosen without the truth), oracle_top3 =
+    best of A and the first two singletons B, C (D left out by the stable tie order); the fine branch-count bins of
+    gap_table carry the share of covered windows and the selector columns."""
+    import diag_errors as DE
+    body = np.zeros((6, 10, 2))
+    body[:, -1] = [[0, 0], [0, 10], [0, 20], [1000, 0], [0, 1000], [2000, 2000]]
+    bank = {"body": body, "speed": np.ones(6)}
+    nb = -np.ones((2, 16), int)
+    nb[0, :6] = [3, 0, 1, 2, 4, 5]
+    nb[1, :3] = [0, 1, 2]
+    ids = np.arange(2)
+    truth = np.array([[2000.0, 2000.0], [0.0, 10.0]])
+    sp = DE.spread({"window_id": ids, "nb": nb, "speed": np.ones(2)}, bank, ids, truth)
+    assert sp["branches"][0] == 4 and abs(sp["oracle_branch"][0]) < 1e-9
+    assert abs(sp["largest_branch"][0] - np.hypot(2000, 1990)) < 1e-9
+    assert abs(sp["oracle_top3"][0] - np.hypot(1000, 2000)) < 1e-9
+    assert sp["branches"][1] == 1 and abs(sp["largest_branch"][1]) < 1e-9 and abs(sp["oracle_top3"][1]) < 1e-9
+    df = pd.DataFrame({"covered": "yes", "branches": [1, 2, 4, 5, 9, 16], "fde_switch": 100.0, "fde_knn_mean": 90.0,
+                       "fde_knn_best": 10.0, "g": 0.5, "fde_oracle_branch": 20.0, "fde_oracle_top3": 30.0,
+                       "fde_largest_branch": [40.0, 50, 60, 70, 80, 90]})
+    rows = DE.gap_table(df, "branches", bins=[0, 1, 2, 3, 4, 8, 16], labels=["1", "2", "3", "4", "5-8", "9-16"])
+    assert [r["group"] for r in rows] == ["1", "2", "4", "5-8", "9-16"]
+    assert [r["n"] for r in rows] == [1, 1, 1, 1, 2] and abs(sum(r["share_covered"] for r in rows) - 1) < 1e-3
+    assert rows[-1]["largest_branch"] == 85.0 and rows[-1]["switch_minus_largest"] == 15.0
+
+
 if __name__ == "__main__":
     k = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else ""
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f) and k in n]
