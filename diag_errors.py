@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+"""
+diag_errors.py — πού χάνει το τελικό μοντέλο (διακόπτης κάλυψης, spec §12.18), μόνο val, χωρίς νέο run (spec §12.23).
+
+  A  προϋπολογισμός σφάλματος: ανά κελί (καλυμμένα/ακάλυπτα × tier_cv, και ανά scene_group, vessel_cat) μερίδιο
+     παραθύρων, μερίδιο της συνολικής μάζας FDE του διακόπτη, μέσο FDE διακόπτη / CV / τελικού Φ3
+  Γ  καλυμμένα: διακόπτης (= agree) έναντι oracle (knn_best: ο καλύτερος γείτονας) ανά διασπορά των γειτόνων και ανά
+     αριθμό κλάδων. Τελικά σημεία των γειτόνων από το stageF (body στο πλαίσιο της πορείας, διαμήκης × λόγο ταχύτητας
+     query / μνήμης, όπως το knn_mean)· διασπορά = μέση απόσταση από το κέντρο τους· εγκάρσια / διαμήκης = τυπική
+     απόκλιση κάθε συνιστώσας· κλάδοι = άπληστη ομαδοποίηση των τελικών σημείων με ακτίνα BRANCH_M (σταθερή)
+
+Είσοδοι ανά περιοχή (μόνο val, κύρια μετρική): reports/phase5/ceiling_<B>_vessel_val_gap24h.parquet (CV, τελικό Φ3
+ανά seed, knn_mean, knn_best, στρώματα), reports/phase5_agree/m5a_<S>_<B>_vessel_val_s?_windows.parquet (agree,
+g, n_nb), dataset/<B>/stageF (index.npz, bank.npz). Έλεγχος: το μέσο FDE του διακόπτη ταυτίζεται με το judge_switch.json.
+
+    python diag_errors.py            # → reports/diag/diag_errors.json
+"""
+from __future__ import annotations
+
+import argparse
+import glob
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+VERSION = "diag-errors-v0.1"
+S = "socal_2025-03_b19c45d7"
+REGIONS = (S, "houston_2025-03_7bfeb419", "nynj_2025-03_e1f297e0", "miss_2025-03_84fad9f6")
+BRANCH_M = 300.0          # endpoints closer than this to a branch centre belong to it (fixed before any result)
+STRATA = ("tier_cv", "scene_group", "vessel_cat")
+
+
+def load_region(b, ceil_dir, agree_dir):
+    """Val headline windows of build b: strata, CV, Φ3 / agree / switch (mean over common seeds), g, knn_mean, oracle."""
+    c = pd.read_parquet(Path(ceil_dir) / f"ceiling_{b}_vessel_val_gap24h.parquet")
+    ag = {}
+    for p in sorted(glob.glob(f"{agree_dir}/m5a_{S}_{b}_vessel_val_s?_windows.parquet")):
+        w = pd.read_parquet(p)
+        ag[int(p.rsplit("_s", 1)[1][0])] = w[w["headline"] == 1].set_index("window_id")
+    seeds = sorted(s for s in ag if f"fde_final_s{s}" in c)
+    if len(seeds) < 3:
+        raise AssertionError(f"{b}: κοινά seeds {seeds}")
+    ids = c["window_id"].to_numpy()
+    for s in seeds:
+        if not np.isin(ids, ag[s].index.to_numpy()).all():
+            raise AssertionError(f"{b}: το agree s{s} δεν έχει όλα τα παράθυρα")
+    df = c[["window_id", "mmsi", *STRATA, "fde_cv", "fde_knn_mean", "fde_knn_best"]].copy()
+    nb = ag[seeds[0]].loc[ids, "n_nb"].to_numpy()
+    df["covered"] = np.where(nb > 0, "yes", "no")
+    A = np.stack([ag[s].loc[ids, "fde"].to_numpy() for s in seeds], 1)
+    F = c[[f"fde_final_s{s}" for s in seeds]].to_numpy()
+    df["fde_agree"], df["fde_final"] = A.mean(1), F.mean(1)
+    df["fde_switch"] = np.where(nb[:, None] > 0, A, F).mean(1)
+    df["g"] = np.stack([ag[s].loc[ids, "g"].to_numpy() for s in seeds], 1).mean(1)
+    return df, seeds
+
+
+def spread(index, bank, window_ids):
+    """Per window: neighbour endpoints (course frame, along-track × speed ratio) → dispersion (m, mean distance from
+    their centre), cross / along-track SD (m), number of branches (greedy, radius BRANCH_M); NaN / 0 without neighbours."""
+    r = np.searchsorted(index["window_id"], window_ids)
+    if not np.array_equal(index["window_id"][np.minimum(r, len(index["window_id"]) - 1)], window_ids):
+        raise AssertionError("το stageF δεν έχει όλα τα παράθυρα")
+    nb, qs = index["nb"][r], index["speed"][r]
+    n = len(window_ids)
+    out = {k: np.full(n, np.nan) for k in ("disp", "sd_cross", "sd_along")}
+    out["branches"] = np.zeros(n, int)
+    for i in np.flatnonzero((nb >= 0).any(1)):
+        j = nb[i][nb[i] >= 0]
+        e = bank["body"][j, -1, :].astype(float)
+        e[:, 0] *= qs[i] / bank["speed"][j]
+        out["disp"][i] = np.linalg.norm(e - e.mean(0), axis=1).mean()
+        out["sd_along"][i], out["sd_cross"][i] = e.std(0)
+        centres = []
+        for p in e:
+            if not any(np.hypot(*(p - q)) <= BRANCH_M for q in centres):
+                centres.append(p)
+        out["branches"][i] = len(centres)
+    return out
+
+
+def budget(df, by):
+    """Share of windows and of the switch's total FDE mass per value of `by`, with mean FDEs."""
+    tot = df["fde_switch"].sum()
+    rows = []
+    for v, g in df.groupby(by, sort=True):
+        rows.append({"cell": v if isinstance(v, str) else " × ".join(map(str, v)), "n": int(len(g)),
+                     "share_windows": round(len(g) / len(df), 4), "share_error": round(float(g["fde_switch"].sum() / tot), 4),
+                     "switch": round(float(g["fde_switch"].mean()), 1), "cv": round(float(g["fde_cv"].mean()), 1),
+                     "final": round(float(g["fde_final"].mean()), 1)})
+    return rows
+
+
+def gap_table(df, col, bins=None, labels=None):
+    """Covered windows grouped by `col` (quantile bins if bins is None and labels is None): switch, knn_mean, oracle,
+    switch − oracle, share of the total switch − oracle mass, mean g."""
+    d = df[df["covered"] == "yes"].copy()
+    if labels is not None:
+        d["grp"] = pd.cut(d[col], bins=bins, labels=labels)
+    else:
+        d["grp"] = pd.qcut(d[col], 4, labels=["Q1", "Q2", "Q3", "Q4"])
+    gap = (d["fde_switch"] - d["fde_knn_best"]).sum()
+    rows = []
+    for v, g in d.groupby("grp", observed=True):
+        rows.append({"group": str(v), "n": int(len(g)), "edge_m": round(float(g[col].max()), 1),
+                     "switch": round(float(g["fde_switch"].mean()), 1), "knn_mean": round(float(g["fde_knn_mean"].mean()), 1),
+                     "oracle": round(float(g["fde_knn_best"].mean()), 1),
+                     "switch_minus_oracle": round(float((g["fde_switch"] - g["fde_knn_best"]).mean()), 1),
+                     "share_gap": round(float((g["fde_switch"] - g["fde_knn_best"]).sum() / gap), 4),
+                     "g": round(float(g["g"].mean()), 3)})
+    return rows
+
+
+def run(a):
+    out = {"version": VERSION, "branch_m": BRANCH_M, "regions": {}}
+    sw = json.loads(Path(a.switch_json).read_text(encoding="utf-8"))["regions"] if Path(a.switch_json).exists() else {}
+    for b in REGIONS:
+        df, seeds = load_region(b, a.ceil_dir, a.agree_dir)
+        sp = spread(np.load(Path(a.dataset_root) / b / "stageF" / "index.npz"),
+                    np.load(Path(a.dataset_root) / b / "stageF" / "bank.npz"), df["window_id"].to_numpy())
+        for k, v in sp.items():
+            df[k] = v
+        cov = df[df["covered"] == "yes"]
+        r = {"n": int(len(df)), "seeds": seeds, "switch": round(float(df["fde_switch"].mean()), 2),
+             "judge_switch": sw.get(b, {}).get("fde"), "coverage": round(float((df["covered"] == "yes").mean()), 4),
+             "A": {"covered_x_tier": budget(df, ["covered", "tier_cv"]),
+                   **{s: budget(df, s) for s in ("scene_group", "vessel_cat")}},
+             "C": {"dispersion": gap_table(df, "disp"), "cross_sd": gap_table(df, "sd_cross"),
+                   "branches": gap_table(df, "branches", bins=[0, 1, 2, np.inf], labels=["1", "2", "3+"])},
+             "covered": {"switch": round(float(cov["fde_switch"].mean()), 1), "oracle": round(float(cov["fde_knn_best"].mean()), 1),
+                         "gap_mass_share_of_total_error": round(float((cov["fde_switch"] - cov["fde_knn_best"]).sum()
+                                                                      / df["fde_switch"].sum()), 4)}}
+        out["regions"][b] = r
+        print(f"\n=== {b} (val, n={r['n']:,}, κάλυψη {r['coverage']:.1%}) διακόπτης {r['switch']} | judge_switch {r['judge_switch']}")
+        print(f"  καλυμμένα: διακόπτης {r['covered']['switch']} | oracle {r['covered']['oracle']} | "
+              f"χάσμα = {r['covered']['gap_mass_share_of_total_error']:.1%} της συνολικής μάζας σφάλματος")
+        print("  A (καλυμμένα × tier): " + " | ".join(f"{x['cell']} {x['share_windows']:.0%}→{x['share_error']:.0%} "
+                                                     f"({x['switch']} / Φ3 {x['final']} / CV {x['cv']})" for x in r["A"]["covered_x_tier"]))
+        for k in ("dispersion", "cross_sd", "branches"):
+            print(f"  Γ {k}: " + " | ".join(f"{x['group']} (≤{x['edge_m']}) n={x['n']:,} {x['switch']} vs oracle {x['oracle']} "
+                                           f"[χάσμα {x['switch_minus_oracle']}, {x['share_gap']:.0%}, g {x['g']}]" for x in r["C"][k]))
+    try:
+        out["commit"] = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True, stderr=subprocess.DEVNULL).strip()
+    except Exception:  # noqa: BLE001
+        out["commit"] = None
+    out["versions"] = {"python": sys.version.split()[0], "numpy": np.__version__, "pandas": pd.__version__}
+    dst = Path(a.out_dir)
+    dst.mkdir(parents=True, exist_ok=True)
+    (dst / "diag_errors.json").write_text(json.dumps(out, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
+    print(f"\n[diag_errors] → {dst / 'diag_errors.json'}")
+    return out
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--dataset_root", default="dataset")
+    ap.add_argument("--ceil_dir", default="reports/phase5")
+    ap.add_argument("--agree_dir", default="reports/phase5_agree")
+    ap.add_argument("--switch_json", default="reports/phase5_agree/judge_switch.json")
+    ap.add_argument("--out_dir", default="reports/diag")
+    return run(ap.parse_args(argv))
+
+
+if __name__ == "__main__":
+    main()

@@ -1398,6 +1398,48 @@ def test_paper_tables_t4_month_knn_and_stale_rows():
         shutil.rmtree(d, ignore_errors=True)
 
 
+
+def test_diag_errors_switch_budget_and_spread():
+    """diag_errors (val diagnosis, spec §12.23): the switch is agree where covered and the Φ3 final elsewhere (mean
+    over seeds, headline only); budget shares sum to 1; neighbour endpoints in two groups 1 km apart give 2
+    branches, the along-track component is scaled by the speed ratio, windows without neighbours get NaN / 0."""
+    import diag_errors as DE
+    d = Path(tempfile.mkdtemp())
+    try:
+        b = DE.REGIONS[1]
+        n = 8
+        ids = np.arange(100, 100 + n)
+        cov = np.array([1, 1, 1, 1, 0, 0, 0, 0])
+        c = pd.DataFrame({"window_id": ids, "mmsi": np.arange(n) // 2, "tier_cv": ["easy", "hard"] * 4,
+                          "scene_group": "open", "vessel_cat": "cargo", "fde_cv": 300.0, "fde_knn_mean": 250.0,
+                          "fde_knn_best": np.where(cov == 1, 100.0, np.nan)})
+        for s in (0, 1, 2):
+            c[f"fde_final_s{s}"] = 200.0 + s
+        (d / "ceil").mkdir(); (d / "ag").mkdir()
+        c.to_parquet(d / "ceil" / f"ceiling_{b}_vessel_val_gap24h.parquet", index=False)
+        for s in (0, 1, 2):
+            w = pd.DataFrame({"window_id": np.r_[ids, 999], "headline": np.r_[np.ones(n, int), 0],
+                              "fde": np.r_[np.full(n, 150.0 + s), 1e6], "g": 0.5, "n_nb": np.r_[cov * 3, 0]})
+            w.to_parquet(d / "ag" / f"m5a_{DE.S}_{b}_vessel_val_s{s}_windows.parquet", index=False)
+        df, seeds = DE.load_region(b, str(d / "ceil"), str(d / "ag"))
+        assert seeds == [0, 1, 2] and len(df) == n
+        assert np.allclose(df["fde_switch"], np.where(cov == 1, 151.0, 201.0))
+        rows = DE.budget(df, ["covered", "tier_cv"])
+        assert abs(sum(r["share_error"] for r in rows) - 1) < 1e-3 and abs(sum(r["share_windows"] for r in rows) - 1) < 1e-3
+        PRED = 10
+        body = np.zeros((4, PRED, 2))
+        body[:, -1] = [[1000, 0], [1000, 20], [500, 1000], [1000, 1000]]    # memory speed 2 for the last one
+        bank = {"body": body, "speed": np.array([1.0, 1.0, 1.0, 2.0])}
+        nb = -np.ones((n, 16), int)
+        nb[0, :4] = [0, 1, 2, 3]
+        index = {"window_id": ids, "nb": nb, "speed": np.ones(n)}
+        sp = DE.spread(index, bank, ids)
+        assert sp["branches"][0] == 2 and np.isnan(sp["disp"][1]) and sp["branches"][1] == 0
+        assert abs(sp["sd_along"][0] - np.std([1000, 1000, 500, 500])) < 1e-9
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 if __name__ == "__main__":
     k = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else ""
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f) and k in n]
