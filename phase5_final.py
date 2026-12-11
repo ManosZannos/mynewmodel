@@ -39,14 +39,14 @@ import loader as LD
 import phase3 as P3
 import phase5_ceiling as C
 
-VERSION = "phase5-final-v0.2"      # v0.2: --knn, --memory_build, --no_gap (spec §12.22)
+VERSION = "phase5-final-v0.2.1"    # v0.2.1: seed_of reads _mem<dir> tags; v0.2: --knn, --memory_build, --no_gap (spec §12.22)
 ARMS = ("m0", "final", "lstm", "agree", "switch")
 VS = ("final", "m0", "lstm")                       # the switch against each of these (S1 / R1)
 STRATA = ("tier_cv", "scene_group", "vessel_cat", "nonoverlap", "covered")
 
 
 def seed_of(path):
-    m = re.search(r"_s(\d+)(?:_windows\.parquet|\.pt)$", str(path))
+    m = re.search(r"_s(\d+)(?:_mem[A-Za-z0-9_]+)?(?:_windows\.parquet|\.pt)$", str(path))   # v0.2.1: _mem<dir>
     if not m:
         raise ValueError(f"χωρίς seed στο όνομα: {path}")
     return int(m.group(1))

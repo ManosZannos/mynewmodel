@@ -1359,6 +1359,14 @@ def test_knn_eval_is_the_ceiling_knn_and_final_judge_reports_it():
     assert set(r["sets"]["all"]["vs"]) == set(F5.VS)
 
 
+
+def test_final_seed_of_reads_memory_dir_tags():
+    """phase5_agree runs with --eval_memory_dir end in _s<seed>_mem<dir>_windows.parquet (spec §12.22, stale memory)."""
+    import phase5_final as F5
+    assert F5.seed_of("r/m5a_a_sf_2025-12_x_vessel_test_s2_memstageF_mar_windows.parquet") == 2
+    assert F5.seed_of("r/m5a_a_b_vessel_test_s1_windows.parquet") == 1 and F5.seed_of("r/lstm_a_b_vessel_val_s0.pt") == 0
+
+
 if __name__ == "__main__":
     k = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else ""
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f) and k in n]
