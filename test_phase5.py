@@ -1322,6 +1322,43 @@ def test_paper_tables_val_ablations_and_data_quantity():
         shutil.rmtree(d, ignore_errors=True)
 
 
+
+def test_knn_eval_is_the_ceiling_knn_and_final_judge_reports_it():
+    """phase5_ceiling.knn_eval gives exactly the ceiling's knn_mean and neighbour counts (shared code); with a
+    fde_knn_mean column, phase5_final.judge_region adds knn_mean to every stratum and the descriptive
+    switch - knn_mean (mean over seeds of the paired difference, vessel CI), without changing the pass rule."""
+    import phase5_final as F5
+    d = Path(tempfile.mkdtemp())
+    try:
+        _lane_build(d)
+        r = C.main(["--build", str(d), "--out_dir", str(d / "out")])
+        ref = pd.read_parquet(d / "out" / f"{r['tag']}.parquet")
+        x = LD.load_rows(str(d), C.BL.shore_dir_of(str(d)))
+        ev = LD.load_split(str(d), "vessel", "val", headline_only=True, x=x)
+        k = C.knn_eval(str(d), str(d), "vessel", "val", None, x, ev)
+        assert np.allclose(C.BL.errors(k["pred"], ev["fut"])[1], ref["fde_knn_mean"])
+        assert np.array_equal(np.bincount(k["qi"], minlength=len(ref)), ref["n_nb"].to_numpy())
+        assert k["seconds_search"] >= 0 and len(k["wm"]) == r["memory"]["n_windows"]
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    rng = np.random.default_rng(2)
+    n, seeds = 120, [0, 1, 2]
+    df = pd.DataFrame({"window_id": np.arange(n), "mmsi": np.repeat(np.arange(12), 10), "tier_cv": "easy",
+                       "scene_group": "open", "vessel_cat": "cargo", "nonoverlap": 1, "fde_cv": 100.0,
+                       "fde_knn_mean": 70.0})
+    for s in seeds:
+        df[f"n_nb_s{s}"], df[f"g_s{s}"] = np.where(np.arange(n) % 2, 2, 0), 0.5
+        for arm, base in (("agree", 50.0), ("final", 80.0), ("m0", 90.0), ("lstm", 95.0)):
+            df[f"fde_{arm}_s{s}"] = base + s + rng.normal(0, 1, n)
+    df = F5.add_switch(df, seeds)
+    r = F5.judge_region(df, seeds)
+    sw = np.array([df[f"fde_switch_s{s}"].mean() for s in seeds])
+    assert r["switch_minus_knn"]["mean"] == round(float((sw - 70.0).mean()), 2)
+    assert r["switch_minus_knn"]["vessel_boot_ci95"][1] < 0
+    assert r["strata"]["tier_cv.easy"]["knn_mean"] == 70.0 and r["sets"]["all"]["fde"]["knn_mean"] == 70.0
+    assert set(r["sets"]["all"]["vs"]) == set(F5.VS)
+
+
 if __name__ == "__main__":
     k = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else ""
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f) and k in n]

@@ -1,4 +1,5 @@
 # Paper blueprint: region-swappable trajectory memory for vessel prediction
+# Paper blueprint: region-swappable trajectory memory for vessel prediction
 
 Οδηγός συγγραφής. Κάθε ισχυρισμός → απόδειξη (ενότητα spec, αρχείο αποτελεσμάτων, πίνακας/σχήμα) → όρια.
 Πηγή αλήθειας για νούμερα: `docs/specification.md` (§ = ενότητα του spec). Το κείμενο του paper γράφεται στα αγγλικά.

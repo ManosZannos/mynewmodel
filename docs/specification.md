@@ -1146,11 +1146,49 @@ DMA, στρώματα του Table 3 (μνήμη, μέσος 5 seeds / καλύ�
 
 **Βήμα 2, πλήρη builds** (συνταγή του sf, handoff §8α): Α → Γ → Β (`vessel alltest`, `--ref_manifest` SoCal) → Δ → Δ_hab → F → V4· έλεγχος όπως στο sf (funnels, QC ακτής, splits, κοινά MMSI με το train του SoCal). sf Δεκεμβρίου: επιπλέον `stageF_memory.py <sf_dec> --memory_build <sf_mar> --no_gap --out_name stageF_mar` (μνήμη 9 μηνών πριν, ίδια προβολή).
 
+**Αποτέλεσμα βήματος 2 (2026-12-11, `reports/paper_build.log`).** Funnels Α/Β κλείνουν, 0% κοινά MMSI ανάμεσα στα splits.
+
+| Build | Γραμμές Α | QC ακτής | Πλοία train / val / test | Κοινά πλοία με SoCal train | Ξηρά / συνήθεια | Κάλυψη μνήμης (όλα τα query) | Μέγεθος |
+|---|---|---|---|---|---|---|---|
+| `hrd_2025-03_c5559873` | 15,446,084 | 0.075% | 1,641 / 197 / 185 | 0.4% | 44.8 / 49.2% | 44.3% | 1.5 GB |
+| `sf_2025-12_4f1af1af` | 9,523,892 | 0.088% | 885 / 104 / 101 | 7.5% | 51.4 / 51.4% | 45.9% (Μάρτιος: 48.9%, χωρίς κανόνα χρόνου) | 0.8 GB |
+| `fla_2025-03_d9544484` | 40,450,324 | 0.213% | 5,323 / 643 / 656 | 0.2% | 39.0 / 40.8% | 38.7% | 2.8 GB |
+| `pnw_2025-03_9eba75fa` | 47,151,732 | 0.160% | 3,012 / 357 / 375 | 2.4% | 71.9 / 64.7% | 57.2% | 3.3 GB |
+
+V4 `bad=0` παντού, εκτός fla `grid_in_box_margin_tol50m` bad = 2: MMSI 338926657, 2025-03-30 01:18–01:19, παρεμβολή (`GAP_IMP` = 1, κενό 124 s) πάνω από το βόρειο όριο (≈ 29.09N, 80.94W), 93 και 334 m πέρα από το περιθώριο των 10 km· τελευταία αναφορά 89 m μέσα στο περιθώριο· `IN_CORE` = 0, άρα ποτέ στόχος (≈ 10 km από το κουτί)· ίδιος μηχανισμός με το sf (`v4_invariants.py:23`), μεγαλύτερη υπέρβαση (≈ 22 kn, πιθανή πραγματική έξοδος με αναφορές εκτός περιθωρίου που αφαιρέθηκαν και γεφύρωση). Δεν αλλάζει το στάδιο Α (κλειδωμένο) ούτε η ανοχή· το build γίνεται δεκτό. Κανένα μοντέλο δεν έχει τρέξει στα νέα builds.
+
 **Βήμα 3, test (μία φορά, όλα μαζί).** Ανά περιοχή: `phase5_agree` eval στο test (3 seeds) και `phase5_final.py`, όπως στο βήμα 6. sf Δεκεμβρίου δύο φορές: (α) μνήμη του train του Δεκεμβρίου (`stageF`), (β) μνήμη του Μαρτίου (`stageF_mar`, `--out_dir reports/phase5_final_stale`)· το τελικό Φ3 και στα δύο με τη συνήθεια του Δεκεμβρίου.
 
 **Κριτήρια (ανά περιοχή, όπως το S1 του §12.21):** σύνολο unseen (`seen_mmsi` = 0) αν υπάρχει, αλλιώς όλο· διακόπτης − τελικό Φ3 (FDE κύριας) z < −3 **και** άνω όριο του 95% CI ανά πλοίο < 0. Ισχύει για hrd, fla, pnw και sf Δεκεμβρίου (α). **Το C1 γράφεται ως «γενικεύει σε αθέατες περιοχές» μόνο αν περάσει σε ≥ 3 από τις 4**· κάθε αποτυχία αναφέρεται με τα νούμερά της. Δευτερεύοντα: διακόπτης − M0, − LSTM, easy διακόπτης − CV, στρώματα του §12.21.
 **Παλαίωση (περιγραφικό, χωρίς κριτήριο):** (β) − (α) στο sf Δεκεμβρίου, ζευγαρωτά ανά seed και CI ανά πλοίο, και η κάλυψη των δύο μνημών.
-**Επίσης στο ίδιο run (περιγραφικά):** knn_mean (G = 24 h) στο test όλων των περιοχών· κόστος (χρόνος ανάκτησης ανά query, μέγεθος μνήμης, χρόνος πρόβλεψης) στον RTX. Ο κώδικάς τους εγκρίνεται χωριστά πριν από το test.
+**Επίσης στο ίδιο run (περιγραφικά):** knn_mean (G = 24 h· sf Δεκ. (β): μνήμη Μαρτίου χωρίς κανόνα) στο test όλων των 9 περιοχών, διακόπτης − knn_mean με CI ανά πλοίο· χρόνος κατάστασης και αναζήτησης γειτόνων (CPU) ανά query. Οι 5 περιοχές του βήματος 6 ξανατρέχουν με `--knn` σε νέο φάκελο: τα CV / M0 / LSTM / Φ3 / agree / διακόπτης πρέπει να είναι **ίδια** με το βήμα 6 (έλεγχος αναπαραγωγιμότητας, όχι νέα αξιολόγηση)· η συμφωνία κάλυψης knn ↔ agree (`coverage_agrees_with_agree`) πρέπει να είναι 1.0. Χρόνος πρόβλεψης των μοντέλων: χωριστή μέτρηση, μετά.
+- **Κώδικας:** `phase5_final.py` v0.2 (`--knn`, `--memory_build`, `--no_gap`), `phase5_ceiling.py` v0.6 (`knn_eval`, κοινός κώδικας, έξοδος αμετάβλητη)· test `test_knn_eval_is_the_ceiling_knn_and_final_judge_reports_it`.
+- **Εντολές (RTX, μία εκτέλεση, tmux, `reports/paper_test.log`):**
+```bash
+S=socal_2025-03_b19c45d7; R=reports/phase3_rtx; A=reports/phase5_agree; L=reports/conv_v37_rtx; O=reports/phase5_final_paper
+final() {   # build field_dir agree_glob out_dir [--memory_build ... --no_gap]
+  python phase5_final.py --build dataset/$1 --field_dir $2 --m0 "$R/m0_${S}_${S}_vessel_val_s[0-2].pt" \
+    --final "$R/m_habit+land_${S}_${S}_vessel_val_s[0-2].pt" --lstm "$L/lstm_${S}_${S}_vessel_val_s[0-2].pt" \
+    --agree "$3" --out_dir $4 --knn "${@:5}"
+}
+NEW="hrd_2025-03_c5559873 fla_2025-03_d9544484 pnw_2025-03_9eba75fa sf_2025-12_4f1af1af"
+for B in $NEW; do for s in 0 1 2; do
+  python phase5_agree.py --train_build dataset/$S --load_model $A/m5a_${S}_${S}_vessel_val_s$s.pt --eval_build dataset/$B --eval_split test
+done; done
+for s in 0 1 2; do
+  python phase5_agree.py --train_build dataset/$S --load_model $A/m5a_${S}_${S}_vessel_val_s$s.pt \
+    --eval_build dataset/sf_2025-12_4f1af1af --eval_split test --eval_memory_dir stageF_mar
+done
+for B in $NEW houston_2025-03_7bfeb419 nynj_2025-03_e1f297e0 miss_2025-03_84fad9f6 sf_2025-03_4f1af1af; do
+  final $B stageD_hab "$A/m5a_${S}_${B}_vessel_test_s?_windows.parquet" $O
+done
+final $S stageD "$A/m5a_${S}_${S}_vessel_test_s?_windows.parquet" $O
+final sf_2025-12_4f1af1af stageD_hab "$A/m5a_${S}_sf_2025-12_4f1af1af_vessel_test_s?_memstageF_mar_windows.parquet" \
+  ${O}_stale --memory_build dataset/sf_2025-03_4f1af1af --no_gap
+python phase5_final.py --judge "$O/final_*.json"
+python phase5_final.py --judge "${O}_stale/final_*.json"
+```
+- Ό,τι βγει αναφέρεται· καμία επανάληψη στο test με άλλες ρυθμίσεις.
 
 ## 13. Τι επιβεβαιώθηκε από τη βιβλιογραφία και τον κώδικα άλλων
 

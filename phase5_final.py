@@ -11,6 +11,9 @@ phase5_final.py — Φάση 5, βήμα 6: η μία αξιολόγηση στ�
                z < −3 και άνω όριο < 0 και στα τρία. Κύριο σύνολο: παράθυρα με seen_mmsi = 0 όπου η στήλη έχει
                κοινά πλοία (sf), αλλιώς όλα· το άλλο σύνολο αναφέρεται δίπλα. Στρώματα: tier_cv, scene_group,
                vessel_cat, nonoverlap, κάλυψη.
+  --knn        (v0.2, spec §12.22) και knn_mean χωρίς εκπαίδευση (phase5_ceiling.knn_eval) με μνήμη το train του
+               --memory_build (προεπιλογή: το ίδιο build), κανόνας 24 h (--no_gap: κανένας, μνήμη άλλης περιόδου)·
+               χρόνος ανάκτησης στο JSON· στο --judge: knn_mean και διακόπτης − knn_mean (περιγραφικά, όχι κριτήριο).
 
     python phase5_final.py --build dataset/sf_2025-03_4f1af1af --field_dir stageD_hab \
         --m0 "reports/phase3_rtx/m0_socal*_val_s[0-2].pt" --final "reports/phase3_rtx/m_habit+land_socal*_val_s[0-2].pt" \
@@ -25,6 +28,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -35,7 +39,7 @@ import loader as LD
 import phase3 as P3
 import phase5_ceiling as C
 
-VERSION = "phase5-final-v0.1"
+VERSION = "phase5-final-v0.2"      # v0.2: --knn, --memory_build, --no_gap (spec §12.22)
 ARMS = ("m0", "final", "lstm", "agree", "switch")
 VS = ("final", "m0", "lstm")                       # the switch against each of these (S1 / R1)
 STRATA = ("tier_cv", "scene_group", "vessel_cat", "nonoverlap", "covered")
@@ -113,10 +117,21 @@ def run(a):
     if len(seeds) < 3:
         sys.exit(f"κοινά seeds {seeds}: χρειάζονται ≥ 3")
     df = add_switch(df, seeds)
+    knn = None
+    if a.knn:
+        mb = a.memory_build or a.build
+        k = C.knn_eval(a.build, mb, a.manifest, a.split, None if a.no_gap else 24.0, x, ev)
+        nb = np.bincount(k["qi"], minlength=len(df))
+        df["fde_knn_mean"], df["n_nb_knn"] = BL.errors(k["pred"], ev["fut"])[1], nb
+        knn = {"memory_build": mb, "gap_h": None if a.no_gap else 24.0, "memory_windows": int(len(k["wm"])),
+               "queries": int(len(df)), "pairs": int(len(k["qi"])), "coverage": round(float((nb > 0).mean()), 4),
+               "coverage_agrees_with_agree": round(float(((nb > 0) == (df["covered"] == "yes")).mean()), 4),
+               "seconds_states": k["seconds_states"], "seconds_search": k["seconds_search"],
+               "ms_per_query_search": round(1000 * k["seconds_search"] / max(len(df), 1), 4)}
     res = {"tag": tag, "version": VERSION, "args": vars(a), "seeds": seeds, "n": int(len(df)),
            "versions": {"loader": LD.LOADER_VERSION, "baselines": BL.BASELINES_VERSION, "phase3": P3.PHASE3_VERSION,
                         "phase5_ceiling": C.VERSION, "python": sys.version.split()[0], "numpy": np.__version__,
-                        "pandas": pd.__version__}}
+                        "pandas": pd.__version__}, "knn": knn}
     try:
         res["commit"] = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True, stderr=subprocess.DEVNULL).strip()
     except Exception:  # noqa: BLE001
@@ -145,6 +160,8 @@ def means(df, seeds):
     out = {"n": int(len(df)), "cv": round(float(df["fde_cv"].mean()), 2) if len(df) else None}
     for arm in ARMS:
         out[arm] = round(float(df[[f"fde_{arm}_s{s}" for s in seeds]].to_numpy().mean()), 2) if len(df) else None
+    if "fde_knn_mean" in df:
+        out["knn_mean"] = round(float(df["fde_knn_mean"].mean()), 2) if len(df) else None
     return out
 
 
@@ -167,6 +184,13 @@ def judge_region(df, seeds):
     if easy.any():
         sw = d.loc[easy, [f"fde_switch_s{s}" for s in seeds]].to_numpy().mean()
         r["easy_switch_minus_cv"] = round(float(sw - d.loc[easy, "fde_cv"].mean()), 2)
+    if "fde_knn_mean" in d:                                  # descriptive (spec §12.22), not a criterion
+        A = d[[f"fde_switch_s{s}" for s in seeds]].to_numpy()
+        diff = A.mean(0) - d["fde_knn_mean"].mean()
+        ci = C.boot_ci(A.mean(1) - d["fde_knn_mean"].to_numpy(), d["mmsi"].to_numpy())
+        r["switch_minus_knn"] = {"mean": round(float(diff.mean()), 2),
+                                 "se": round(float(diff.std(ddof=1) / np.sqrt(len(diff))), 2) if len(diff) > 1 else None,
+                                 "vessel_boot_ci95": [round(ci[0], 2), round(ci[1], 2)]}
     r["gate"] = {"coverage": round(float((d["covered"] == "yes").mean()), 4),
                  "g_covered": round(float(d.loc[d["covered"] == "yes", [f"g_s{s}" for s in seeds]].to_numpy().mean()), 4)
                  if (d["covered"] == "yes").any() else None}
@@ -186,6 +210,9 @@ def judge(pattern, out_dir=None):
         for b, v in p["vs"].items():
             print(f"  διακόπτης − {b}: {v['mean']:+} ± {v['se']} (z {v['z']}, CI ανά πλοίο {v['vessel_boot_ci95']}) → "
                   f"{'ΠΕΡΝΑ' if v['pass'] else 'ΔΕΝ ΠΕΡΝΑ'}")
+        if "switch_minus_knn" in r:
+            v = r["switch_minus_knn"]
+            print(f"  διακόπτης − knn_mean (περιγραφικό): {v['mean']:+} ± {v['se']} (CI ανά πλοίο {v['vessel_boot_ci95']})")
         if r["primary"] != "all":
             v = r["sets"]["all"]
             print(f"  (όλα τα παράθυρα, n={v['fde']['n']:,}: διακόπτης {v['fde']['switch']}, "
@@ -207,6 +234,9 @@ def main(argv=None):
     ap.add_argument("--final", default=None)
     ap.add_argument("--lstm", default=None)
     ap.add_argument("--agree", default=None, help="glob των *_windows.parquet του phase5_agree.py στο test")
+    ap.add_argument("--knn", action="store_true", help="v0.2: και knn_mean χωρίς εκπαίδευση, με χρόνο ανάκτησης")
+    ap.add_argument("--memory_build", default=None, help="με --knn: build της μνήμης (προεπιλογή: --build)")
+    ap.add_argument("--no_gap", action="store_true", help="με --knn: χωρίς κανόνα 24 h (μνήμη άλλης περιόδου)")
     ap.add_argument("--out_dir", default="reports/phase5_final")
     ap.add_argument("--judge", default=None)
     a = ap.parse_args(argv)

@@ -24,6 +24,7 @@ import glob
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -33,7 +34,7 @@ import baselines as BL
 import loader as LD
 import phase3 as P3
 
-VERSION = "phase5-ceiling-v0.5"   # v0.5: past_frame, states past, judge4 vessel bootstrap; v0.4: window_t0, minutes, subset, --judge4 (step 4); v0.3: --judge (spec §12.13); v0.2: --memory_gap_h (spec §12.12); default output unchanged
+VERSION = "phase5-ceiling-v0.6"   # v0.6: knn_eval (shared with phase5_final, output unchanged); v0.5: past_frame, states past, judge4 vessel bootstrap; v0.4: window_t0, minutes, subset, --judge4 (step 4); v0.3: --judge (spec §12.13); v0.2: --memory_gap_h (spec §12.12); default output unchanged
 CFG = {"radius_m": 250.0, "course_deg": 22.5, "speed_ratio": 1.5, "k": 16,          # spec §12.11, fixed
        "min_cover": 0.5, "best_ratio": 0.8, "busy_hab_n": 0.5, "boot": 2000}
 _OFF = 1_000_000
@@ -184,6 +185,27 @@ def knn_predict(q, m, qi, mj, fallback):
     np.minimum.at(best, qi, fde)
     best[~has] = np.nan
     return pred, best
+
+
+def knn_eval(build, memory_build, manifest, split, gap_h, x, ev):
+    """knn_mean on the headline windows of `split` (aligned with ev): memory = train windows of memory_build outside
+    early stopping, neighbours as in `neighbours` (gap_h: memory ended >= gap_h hours before t0, None: no rule).
+    Returns the memory / query windows, pairs, predictions and the wall-clock time of the states and of the search."""
+    t0 = time.time()
+    xm = BL.train_rows(memory_build, build, x)
+    wm = split_windows(memory_build, manifest, "train")
+    wm = wm[BL._hash01(wm["mmsi"].to_numpy()) >= 0.1].reset_index(drop=True)      # no early-stopping vessels
+    wq = split_windows(build, manifest, split)
+    wq = wq[wq["headline"] == 1].reset_index(drop=True)
+    if not np.array_equal(wq["window_id"].to_numpy(), ev["meta"]["window_id"].to_numpy()):
+        raise AssertionError("τα παράθυρα του query δεν ευθυγραμμίζονται με το load_split")
+    m = states(xm, wm)
+    q = states(x, wq, m["ref_lat"])
+    t1 = time.time()
+    qi, mj = neighbours(q, m, gap_min=None if gap_h is None else gap_h * 60)
+    pred, best = knn_predict(q, m, qi, mj, q["cv"])
+    return {"wm": wm, "wq": wq, "q": q, "qi": qi, "pred": pred, "best": best,
+            "seconds_states": round(t1 - t0, 2), "seconds_search": round(time.time() - t1, 2)}
 
 
 def boot_ci(d, groups, B=CFG["boot"], seed=0):
@@ -454,18 +476,9 @@ def main(argv=None):
     print(f"[phase5] {tag}")
 
     x = LD.load_rows(a.build, BL.shore_dir_of(a.build))
-    xm = BL.train_rows(mb, a.build, x)
-    wm = split_windows(mb, a.manifest, "train")
-    wm = wm[BL._hash01(wm["mmsi"].to_numpy()) >= 0.1].reset_index(drop=True)      # no early-stopping vessels
     ev = LD.load_split(a.build, a.manifest, a.split, headline_only=True, x=x)
-    wq = split_windows(a.build, a.manifest, a.split)
-    wq = wq[wq["headline"] == 1].reset_index(drop=True)
-    if not np.array_equal(wq["window_id"].to_numpy(), ev["meta"]["window_id"].to_numpy()):
-        raise AssertionError("τα παράθυρα του query δεν ευθυγραμμίζονται με το load_split")
-    m = states(xm, wm)
-    q = states(x, wq, m["ref_lat"])
-    qi, mj = neighbours(q, m, gap_min=None if a.memory_gap_h is None else a.memory_gap_h * 60)
-    pred, best = knn_predict(q, m, qi, mj, q["cv"])
+    k = knn_eval(a.build, mb, a.manifest, a.split, a.memory_gap_h, x, ev)
+    wm, wq, q, qi, pred, best = k["wm"], k["wq"], k["q"], k["qi"], k["pred"], k["best"]
     print(f"  μνήμη: {len(wm):,} παράθυρα, {wm['mmsi'].nunique():,} πλοία | query: {len(wq):,} | ζεύγη: {len(qi):,}")
 
     meta = ev["meta"]
