@@ -1630,6 +1630,19 @@ def test_diag_maneuvers_ctrv_base_rate_and_compare():
     assert c["all"]["n"] == 3 and c["all"]["of"] == 4 and c["yes"]["diff"] == [-50.0, -60.0, -40.0]
     assert c["yes"]["ctrv_better_share"] == 1.0
 
+
+def test_time_inference_bench_and_head():
+    """time_inference: bench calls f warmup + reps times, syncs after each call, and returns the median of the timed
+    calls only (a deterministic clock: warmup calls are not timed); head keeps the first n windows of every array."""
+    import time_inference as TI
+    calls, syncs = [], []
+    ticks = iter([0.0, 1.0, 10.0, 13.0, 20.0, 22.0])         # timed durations 1, 3, 2 → median 2
+    s = TI.bench(lambda: calls.append(1), reps=3, warmup=2, clock=lambda: next(ticks), sync=lambda: syncs.append(1))
+    assert s == 2.0 and len(calls) == 5 and len(syncs) == 5
+    p = {"x": np.arange(10).reshape(5, 2), "th": np.arange(5)}
+    h = TI.head(p, 2)
+    assert h["x"].shape == (2, 2) and list(h["th"]) == [0, 1]
+
 if __name__ == "__main__":
     k = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else ""
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f) and k in n]
