@@ -1548,6 +1548,41 @@ def test_diag_errors_branch_selectors():
     assert t["3+"]["past"]["minus_largest"] == [-50.0, -50.0, -50.0] and t["3+"]["type"]["minus_switch"][0] == 40.0
 
 
+def test_diag_errors_branch_posteriors():
+    """v0.5 (spec §12.25 step 1): p(b) ∝ Σ_{j∈b} w_j keeps the branch size. Branches A {0,1,2}, B {3}; truth in A.
+    type: v0.4 argmax picks the singleton B (share 1.0 > 2/3) and misses; Laplace weights (s_b+1)/(n_b+2) give
+    p(A) = 1.8 / (1.8 + 2/3). time: gaps 60, 60, 60, 0 min → h = 60, w_A = e^-½, w_B = 1. past: the query has no
+    available past → equal weights (has 0, Δll 0, same median as equal weights). Weighted median: a weight larger
+    than all others together pins the median to that point."""
+    import diag_errors as DE
+    OBS, pred = 3, 10
+    body = np.zeros((4, 4, 2))
+    body[:, -1] = [[1000, 0], [1000, 10], [1000, 20], [0, 1000]]
+    t_end = np.array([540, 540, 540, 600]) + pred
+    bank = {"body": body, "speed": np.ones(4), "past": np.zeros((4, OBS, 2)), "past_ok": np.ones((4, OBS), bool),
+            "t_end": t_end}
+    nb = -np.ones((1, 16), int)
+    nb[0, :4] = [0, 1, 2, 3]
+    ids = np.arange(1)
+    index = {"window_id": ids, "nb": nb, "speed": np.ones(1), "t0": np.array([600])}
+    sp = DE.spread(index, bank, ids, np.array([[1000.0, 10.0]]), np.zeros((1, OBS, 2)), np.zeros((1, OBS), bool),
+                   np.array(["cargo"]), np.array(["cargo", "cargo", "pleasure", "cargo"]), pred)
+    assert sp["branches"][0] == 2 and sp["hit_type"][0] == 0
+    pa = 1.8 / (1.8 + 2 / 3)
+    assert abs(sp["dll_type"][0] - (-np.log(pa) + np.log(0.75))) < 1e-9 and sp["has_type"][0] == 1
+    wa = 3 * np.exp(-0.5)
+    assert abs(sp["dll_time"][0] - (-np.log(wa / (wa + 1)) + np.log(0.75))) < 1e-9
+    assert sp["has_past"][0] == 0 and sp["dll_past"][0] == 0 and sp["wmed_past"][0] == sp["wmed_prior"][0]
+    e = np.array([[0.0, 0], [10, 0], [20, 0]])
+    assert np.abs(DE.wmedian(e, np.array([1.0, 1, 5])) - [20, 0]).max() < 1e-3
+    df = pd.DataFrame({"covered": "yes", "branches": [2, 3, 3, 4], "mmsi": [1, 2, 3, 4], "fde_switch": 80.0,
+                       "wmed_prior": 100.0, **{f"has_{x}": 1.0 for x in DE.POSTERIORS},
+                       **{f"dll_{x}": -0.5 for x in DE.POSTERIORS}, **{f"wmed_{x}": 90.0 for x in DE.POSTERIORS}})
+    t = DE.posterior_table(df)
+    assert t["3+"]["n"] == 3 and t["3+"]["type"]["dll"] == [-0.5, -0.5, -0.5]
+    assert t["3+"]["past"]["minus_prior"] == [-10.0, -10.0, -10.0] and t["3+"]["time"]["minus_switch"][0] == 10.0
+
+
 
 def test_diag_maneuvers_describe_and_verdict():
     """diag_maneuvers (spec §12.23 step 1e): synthetic windows in the course frame, 300 m/min at t0.
@@ -1629,6 +1664,45 @@ def test_diag_maneuvers_ctrv_base_rate_and_compare():
     c = DM.ctrv_compare(d)
     assert c["all"]["n"] == 3 and c["all"]["of"] == 4 and c["yes"]["diff"] == [-50.0, -60.0, -40.0]
     assert c["yes"]["ctrv_better_share"] == 1.0
+
+
+def test_diag_maneuvers_attractors_and_stopped_ctrv():
+    """v0.4 (spec §12.25 step 2). Attractors from land_kk: row 0 open water → inactive; row 1 free run at sectors 2–3
+    (starboard) and a local maximum at sector 8 (astern) → −56.25° and −180°; row 2 free run 15, 0, 1 across the
+    wrap → 0°. A vessel turning 10°/min to the left (ω > 0, last segment along the course) with attractors at +60°
+    and −56.25° stops turning at +60° (not at the starboard one) and then goes straight; without a target the CTRV
+    keeps turning. Encounter: a crossing vessel on the starboard bow counts, a receding one (vt = 1) does not.
+    attractor_info: terminal courses on the window's own attractors hit 1, the null of other windows' sets less."""
+    import diag_maneuvers as DM
+    land = np.full((3, 16), 0.5)
+    land[0] = 0.0
+    land[1, [2, 3]] = 0.0
+    land[1, 8] = 0.2
+    land[2, [15, 0, 1]] = 0.0
+    att, active = DM.attractors(land)
+    assert list(active) == [False, True, True]
+    assert np.allclose(np.sort(att[1][np.isfinite(att[1])]), [-180.0, -56.25]) and np.allclose(att[2][0], 0.0)
+    assert np.isnan(att[2][1:]).all() and np.isnan(att[0]).all()
+    O, P, v = 10, 10, 300.0
+    h = np.radians(10 * np.arange(-O + 1, 1))
+    tr = np.cumsum(np.c_[np.cos(h), np.sin(h)] * v, axis=0)
+    past = (tr - tr[-1])[None]
+    ok = np.ones((1, O), bool)
+    a2 = np.full((1, 16), np.nan)
+    a2[0, :2] = [60.0, -56.25]
+    tgt = DM.attractor_target(past, ok, a2)
+    assert np.allclose(tgt, [60.0])
+    stopped, free = DM.ctrv(past, ok, P, tgt), DM.ctrv(past, ok, P)
+    assert np.allclose(DM.terminal_course(stopped), [60.0]) and DM.terminal_course(free)[0] > 90
+    assert np.isnan(DM.attractor_target(past, ok, np.full((1, 16), np.nan))).all()
+    vt, vd = np.zeros((2, 16)), np.zeros((2, 16))
+    vt[0, 2], vd[0, 2] = 0.7, 0.9
+    vt[1, 2], vd[1, 2] = 1.0, 0.9
+    assert list(DM.encounter(vt, vd)) == [True, False]
+    att3 = np.full((40, 16), np.nan)
+    att3[:, 0] = np.where(np.arange(40) % 2, 90.0, -90.0)
+    r = DM.attractor_info(att3[:, 0].copy(), att3, np.arange(40))
+    assert r["hit"] == 1.0 and r["null"] < 0.8 and r["diff"][1] > 0
 
 
 def test_time_inference_bench_and_head():

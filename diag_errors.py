@@ -16,6 +16,10 @@ diag_errors.py — πού χάνει το τελικό μοντέλο (διακ�
      «μεγαλύτερος κλάδος» (ισοπαλία: ο κλάδος που εμφανίστηκε πρώτος, δηλαδή του καλύτερα βαθμολογημένου γείτονα)
      v0.4 (spec §12.23 βήμα 1δ): επιλογείς κλάδου χωρίς oracle, Π (παρελθόν), Ω (ώρα της μέρας), Τ (τύπος πλοίου),
      με ποσοστό επιτυχίας, FDE και διαφορές από τον μεγαλύτερο κλάδο και τον διακόπτη (vessel bootstrap)
+     v0.5 (spec §12.25 βήμα 1): εκ των υστέρων ανά κλάδο p(b) ∝ Σ_{j∈b} w_j για Π, Ω, Τ (περιέχει το μέγεθος του
+     κλάδου· το argmin του v0.4 προτιμούσε κλάδους ενός μέλους): Δlog-loss του κλάδου του oracle έναντι n_b / N, και
+     FDE του γεωμετρικού διάμεσου με βάρη w_j έναντι ίσων βαρών και έναντι του διακόπτη. Μόνο πληροφορία που υπάρχει
+     και στο πρωτόκολλο του EnvShip (ιστορικό 10 λεπτών, ώρα, τύπος)
 
 Είσοδοι ανά περιοχή (μόνο val, κύρια μετρική): reports/phase5/ceiling_<B>_vessel_val_gap24h.parquet (CV, τελικό Φ3
 ανά seed, knn_mean, knn_best, στρώματα), reports/phase5_agree/m5a_<S>_<B>_vessel_val_s?_windows.parquet (agree,
@@ -35,12 +39,14 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-VERSION = "diag-errors-v0.4"   # v0.4: branch selectors past / time / type; v0.3: largest-branch selector, top-3 oracle, branch-count bins; v0.2: branch oracle; v0.1.1: stageF arrays read once
+VERSION = "diag-errors-v0.5"   # v0.5: branch posteriors (kernel sum over members) for past / time / type; v0.4: branch selectors past / time / type; v0.3: largest-branch selector, top-3 oracle, branch-count bins; v0.2: branch oracle; v0.1.1: stageF arrays read once
 S = "socal_2025-03_b19c45d7"
 REGIONS = (S, "houston_2025-03_7bfeb419", "nynj_2025-03_e1f297e0", "miss_2025-03_84fad9f6")
 BRANCH_M = 300.0          # endpoints closer than this to a branch centre belong to it (fixed before any result)
 STRATA = ("tier_cv", "scene_group", "vessel_cat")
 SELECTORS = ("largest", "past", "time", "type")
+POSTERIORS = ("past", "time", "type")
+WEISZFELD_ITERS = 50
 
 
 def load_region(b, ceil_dir, agree_dir):
@@ -82,6 +88,29 @@ def query_ends(build, manifest, window_ids, with_past=False):
     return (q["body"][:, -1, :], q["past"], q["past_ok"]) if with_past else q["body"][:, -1, :]
 
 
+def kernel_w(d):
+    """Member weights exp(−½ (d / h)²), h = median of the finite d; a member without d gets the mean weight of the
+    others. None (= equal weights) with < 2 finite d or h = 0."""
+    f = np.isfinite(d)
+    if f.sum() < 2:
+        return None
+    h = np.median(d[f])
+    if not h > 0:
+        return None
+    w = np.exp(-0.5 * (d / h) ** 2)
+    w[~f] = w[f].mean()
+    return w
+
+
+def wmedian(e, w, iters=WEISZFELD_ITERS):
+    """Weighted geometric median of points e (m, 2), Weiszfeld from the weighted mean."""
+    y = (w[:, None] * e).sum(0) / w.sum()
+    for _ in range(iters):
+        u = w / np.maximum(np.linalg.norm(e - y, axis=1), 1e-6)
+        y = (u[:, None] * e).sum(0) / u.sum()
+    return y
+
+
 def memory_cat(build, bank_window_id):
     """vessel_cat of the memory windows (stageB windows of the memory build), aligned with the bank."""
     import loader as LD
@@ -99,7 +128,10 @@ def spread(index, bank, window_ids, truth=None, q_past=None, q_ok=None, q_cat=No
     the oracle branch (hit_<name>): largest; past (q_past, q_ok: smallest mean distance between the query's past and the
     members' past, memory along-track × speed ratio, common available steps); time (pred: index t0 vs bank t_end −
     pred, smallest mean circular time-of-day gap); type (q_cat, m_cat: largest share of members of the query's
-    vessel_cat, ties → larger, then earlier). A selector without its inputs, or without a finite score, is NaN."""
+    vessel_cat, ties → larger, then earlier). A selector without its inputs, or without a finite score, is NaN.
+    v0.5 posteriors: wmed_prior = FDE of the equal-weight geometric median of the endpoints; per x in POSTERIORS,
+    member weights w (kernel_w on the past / time distance; type: (s_b + 1) / (n_b + 2), Laplace; None → equal
+    weights): has_x (weights used), dll_x = −log p(oracle branch) + log(n_b / N), wmed_x = FDE of the weighted median."""
     # each array read once: an NpzFile decompresses the whole array on every key access (v0.1 did that per window)
     wid = index["window_id"]
     r = np.searchsorted(wid, window_ids)
@@ -112,8 +144,9 @@ def spread(index, bank, window_ids, truth=None, q_past=None, q_ok=None, q_cat=No
     out["branches"] = np.zeros(n, int)
     near0 = np.empty(0, int)
     if truth is not None:
-        for k in ("oracle_nb", "oracle_branch", "oracle_top3", "largest_branch",
-                  *(f"{p}_{x}" for p in ("sel", "hit") for x in SELECTORS)):
+        for k in ("oracle_nb", "oracle_branch", "oracle_top3", "largest_branch", "wmed_prior",
+                  *(f"{p}_{x}" for p in ("sel", "hit") for x in SELECTORS),
+                  *(f"{p}_{x}" for p in ("has", "dll", "wmed") for x in POSTERIORS)):
             out[k] = np.full(n, np.nan)
         mpast, mok = (bank["past"], bank["past_ok"]) if q_past is not None else (None, None)
         qt0 = index["t0"][r] if pred is not None else None
@@ -163,6 +196,19 @@ def spread(index, bank, window_ids, truth=None, q_past=None, q_ok=None, q_cat=No
                 pick["type"] = int(np.lexsort((np.arange(nbr), -np.bincount(lab), -share))[0])
             for name, c in pick.items():
                 out[f"sel_{name}"][i], out[f"hit_{name}"][i] = dist[c], float(c == ob)
+            nbc = np.bincount(lab)
+            out["wmed_prior"][i] = np.linalg.norm(wmedian(e, np.ones(len(e))) - truth[i])
+            ws = {"past": kernel_w(dm) if q_past is not None else None,
+                  "time": kernel_w(h) if pred is not None else None,
+                  "type": (np.bincount(lab, weights=same)[lab] + 1) / (nbc[lab] + 2) if q_cat is not None else None}
+            for name, w in ws.items():
+                if w is None:
+                    out[f"has_{name}"][i], out[f"dll_{name}"][i], out[f"wmed_{name}"][i] = 0.0, 0.0, out["wmed_prior"][i]
+                    continue
+                pb = np.bincount(lab, weights=w, minlength=nbr) / w.sum()
+                out[f"has_{name}"][i] = 1.0
+                out[f"dll_{name}"][i] = -np.log(max(pb[ob], 1e-12)) + np.log(nbc[ob] / len(e))
+                out[f"wmed_{name}"][i] = np.linalg.norm(wmedian(e, w) - truth[i])
     return out
 
 
@@ -230,6 +276,28 @@ def selector_table(df):
     return out
 
 
+def posterior_table(df):
+    """Covered windows with 2 and with >= 3 branches, per posterior: share with weights, mean Δlog-loss vs n_b / N,
+    weighted − equal-weight median FDE, weighted median − switch, each with a 95% vessel-bootstrap interval."""
+    import phase5_ceiling as C
+    out = {}
+    for name, m in (("2", df["branches"] == 2), ("3+", df["branches"] >= 3)):
+        d = df[(df["covered"] == "yes") & m]
+        g = d["mmsi"].to_numpy()
+        r = {"n": int(len(d)), "switch": round(float(d["fde_switch"].mean()), 1),
+             "wmed_prior": round(float(d["wmed_prior"].mean()), 1)}
+        for x in POSTERIORS:
+            r[x] = {"has": round(float(d[f"has_{x}"].mean()), 4), "wmed": round(float(d[f"wmed_{x}"].mean()), 1)}
+            for k, diff in (("dll", d[f"dll_{x}"].to_numpy()),
+                            ("minus_prior", (d[f"wmed_{x}"] - d["wmed_prior"]).to_numpy()),
+                            ("minus_switch", (d[f"wmed_{x}"] - d["fde_switch"]).to_numpy())):
+                lo, hi = C.boot_ci(diff, g)
+                r[x][k] = [round(float(diff.mean()), 4 if k == "dll" else 1), round(lo, 4 if k == "dll" else 1),
+                           round(hi, 4 if k == "dll" else 1)]
+        out[name] = r
+    return out
+
+
 def run(a):
     out = {"version": VERSION, "branch_m": BRANCH_M, "regions": {}}
     sw = json.loads(Path(a.switch_json).read_text(encoding="utf-8"))["regions"] if Path(a.switch_json).exists() else {}
@@ -246,6 +314,7 @@ def run(a):
         for k in ("oracle_branch", "oracle_top3", "largest_branch"):
             df[f"fde_{k}"] = df.pop(k)
         sel = selector_table(df)
+        post = posterior_table(df)
         cov = df[df["covered"] == "yes"]
         one = cov["branches"] == 1
         chk = {"max_abs_oracle_nb_vs_knn_best": round(float((cov["oracle_nb"] - cov["fde_knn_best"]).abs().max()), 3),
@@ -266,7 +335,7 @@ def run(a):
                                                                              / df["fde_switch"].sum()), 4),
                          "oracle_top3": round(float(cov["fde_oracle_top3"].mean()), 1),
                          "largest_branch": round(float(cov["fde_largest_branch"].mean()), 1)},
-             "checks": chk, "selectors": sel}
+             "checks": chk, "selectors": sel, "posteriors": post}
         out["regions"][b] = r
         print(f"\n=== {b} (val, n={r['n']:,}, κάλυψη {r['coverage']:.1%}) διακόπτης {r['switch']} | judge_switch {r['judge_switch']}")
         print(f"  καλυμμένα: διακόπτης {r['covered']['switch']} | oracle {r['covered']['oracle']} | "
@@ -287,6 +356,10 @@ def run(a):
                 for x in SELECTORS))
         print(f"  μεγαλύτερος κλάδος (χωρίς oracle) {r['covered']['largest_branch']} | oracle 3 μεγαλύτερων "
               f"{r['covered']['oracle_top3']} | διακόπτης {r['covered']['switch']} (καλυμμένα)")
+        for k, v in post.items():
+            print(f"  ΣΤ εκ των υστέρων, {k} κλάδοι (n={v['n']:,}, διακόπτης {v['switch']}, διάμεσος ίσων βαρών {v['wmed_prior']}): "
+                  + " | ".join(f"{x} ({v[x]['has']:.0%}) Δll {v[x]['dll']} | διάμεσος {v[x]['wmed']} −ίσων {v[x]['minus_prior']} "
+                               f"−διακ. {v[x]['minus_switch']}" for x in POSTERIORS))
         for k in ("branches", "branches_fine"):
             print(f"  Δ {k}: " + " | ".join(f"{x['group']} {x['share_covered']:.0%}: διακόπτης {x['switch']} / μεγαλύτερος "
                                            f"{x['largest_branch']} / top3 {x['oracle_top3']} / oracle κλάδου {x['oracle_branch']}"
@@ -297,6 +370,16 @@ def run(a):
         k = sum(r["selectors"]["3+"][x]["minus_largest"][2] < 0 for r in out["regions"].values())
         out["verdict"][x] = {"regions_better_than_largest": k, "informative": k >= 3}
         print(f"  {x}: {k}/4 → {'πληροφοριακός' if k >= 3 else 'όχι'}")
+    print("=== εκ των υστέρων, ≥ 3 κλάδοι (spec §12.25): πληροφοριακό = άνω όριο Δll < 0, χρήσιμο = και διάμεσος − ίσων "
+          "βαρών άνω όριο < 0, σε ≥ 3/4")
+    out["verdict_posterior"] = {}
+    for x in POSTERIORS:
+        ki = sum(r["posteriors"]["3+"][x]["dll"][2] < 0 for r in out["regions"].values())
+        ku = sum(r["posteriors"]["3+"][x]["dll"][2] < 0 and r["posteriors"]["3+"][x]["minus_prior"][2] < 0
+                 for r in out["regions"].values())
+        out["verdict_posterior"][x] = {"informative_regions": ki, "useful_regions": ku,
+                                       "informative": ki >= 3, "useful": ku >= 3}
+        print(f"  {x}: πληροφοριακό {ki}/4, χρήσιμο {ku}/4")
     try:
         out["commit"] = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True, stderr=subprocess.DEVNULL).strip()
     except Exception:  # noqa: BLE001
