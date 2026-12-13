@@ -6,7 +6,7 @@ checked against paper_tables.py v0.4 (reports/paper/tables.md, 2026-12-13).
 Numbering follows the order of appearance in the text (guide). Assumed placement: Table 1 and Fig. 1 (map) in Section 3,
 Fig. 2 (architecture) in Section 4, Fig. 3 (example trajectories) in Section 6.1.
 Map to paper_tables.py / paper_figures.py ids:
-  Table 2 = T4, Table 3 = T2, Table 4 = T3, Table 5 = T6 + T6b, Table 6 = T5, Table 8 = T7;
+  Table 2 = T4, Table 3 = T2, Table 4 = T3, Table 5 = T6 + T6b, Table 6 = T5, Table 7 = T7, Table A.1 = inference time (§12.24);
   Fig. 4 = F3_gain_vs_coverage.png, Fig. 5 = F4_data_quantity.png, Fig. 6 = F6_gate_shuffled.png (paper_figures v0.3).
 Open points are marked TODO in comments.
 
@@ -20,7 +20,98 @@ Guide for Authors requirements outside this section (docs/papers/oe_guide.txt):
   Funding (or the standard no-funding sentence), "Declaration of generative AI and AI-assisted technologies in the
   manuscript preparation process"; if generative AI was used to create images, disclose it in each caption as well;
   research data, Option C: deposit the data in a repository and link it, or state why it cannot be shared.
+Decisions (2026-12-13), following the published OE papers in docs/papers:
+  data statement "Data will be made available on request." (as Ocean and Coastal Management 276, 108160);
+  no negative-results section (none of the OE papers has one; limitations go in the Conclusion);
+  computational cost in Appendix A, Table A.1 (as RIST-Net, Ocean Eng. 367, 127938);
+  length: published OE papers in docs/papers have 16–24 pages, 9–13 tables, 11–17 figures;
+  generative-AI declaration: the user chose not to include one; the guide requires it when AI tools were used.
 -->
+
+## 3. Data
+
+### 3.1 AIS data and study areas
+
+We use the AIS data of the US coast published by NOAA MarineCadastre as daily files. <!-- §2; TODO: reference for
+MarineCadastre AIS 2025 --> Each study area is a 5° × 5° box (Table 1, Fig. 1). The main month is March 2025. Southern
+California is the training region. Houston, New York–New Jersey and Mississippi Delta served as development regions
+for transfer, and San Francisco, Hampton Roads, South Florida and Pacific Northwest are clean test regions that were
+built only after the model was frozen. To test robustness across seasons, San Francisco is also built for December
+2025 with the same box. The boxes do not overlap. <!-- §12.10, §12.21, §12.22 --> New York–New Jersey and Mississippi
+Delta were chosen before any result by a written rule on the share of moving AIS reports within 900 m of the shore,
+to give one region with medium and one with high exposure to the coastline. <!-- §12.10 --> Each region is processed
+in its box extended by a 10 km margin, so that vessels near the border keep their surroundings, but only vessels inside
+the box are prediction targets. <!-- §3 -->
+
+<!-- TODO: Fig. 1, map of the study areas with memory density (F2). -->
+
+### 3.2 Preprocessing
+
+The raw reports are read by column name, and all days of a month are processed together for each vessel, so that no
+trajectory is cut at midnight UTC. We keep reports with a valid nine-digit MMSI whose Maritime Identification Digits
+lie in 201–775 (ship stations). Sentinel values of heading, course over ground (COG) and speed over ground (SOG), and
+SOG above 55 kn (28.3 m/s), are set to missing while the report is kept. Of duplicate reports with the same MMSI and
+timestamp, the most complete one is kept. <!-- §3, A1–A5 --> An isolated report is removed as a spike when the implied
+speeds to and from it both exceed a threshold, max(27 kn, 1.5 × SOG + 5 kn), capped at 60 kn (in SI, max(13.9 m/s,
+1.5 × SOG + 2.6 m/s), capped at 30.9 m/s), while the jump between its two neighbours is plausible; a second criterion removes reports that
+lie far from the position predicted by their neighbours. At most two consecutive reports are removed; otherwise the
+track is cut. <!-- §3, A6 -->
+
+Tracks are split into segments at gaps longer than 10 min and at remaining implausible jumps, and segments shorter
+than 5 min are removed. Each segment is then resampled to a 1 min grid by kinematic Hermite interpolation that uses the
+SOG and COG of the two enclosing reports (linear interpolation when they are not valid), with no grid point inside a
+gap longer than 180 s. SOG is interpolated linearly when the two reports differ by at most 5 kn (2.6 m/s) and is
+otherwise taken from the nearest report, and COG is treated as invalid below 0.5 kn (0.26 m/s). <!-- §3, A7–A12 -->
+For each grid point we store the time to the next report used for it, so that every input can be restricted to the
+reports available at the end of the observation window. <!-- §3, stageA-v3.4; §12.6 --> Land and coastline
+features come from OpenStreetMap land polygons minus water polygons; a window with any point deeper than 25 m inside
+land is removed, since such points are errors (trailers, ramps or gaps in the map). <!-- §5, §4.2β; TODO: OSM
+reference and snapshot dates (2026-10-29, 2026-12-01, 2026-12-09) --> Table 1 gives the numbers of reports at each
+stage; in every region the numbers close, that is, the input equals the output plus every documented removal.
+
+### 3.3 Windows and splits
+
+A sample is a window of 10 min of observation and 10 min of prediction on the 1 min grid, taken every 5 min. A window
+is a target if the vessel is complete over the 20 min and is moving according to the observation only: mean SOG of at
+least 0.5 kn (0.26 m/s) and a net displacement of at least 100 m. The headline windows, on which all results are
+reported, are those with a mean observed SOG of at least 3 kn (1.54 m/s). <!-- §4.2 --> Difficulty is measured by the
+FDE of CV that extrapolates the velocity of the last 3 min of observation; the windows are divided into easy, medium
+and hard tiers at 80.4 m and 921.6 m, thresholds set on the Southern California training split so that the tiers hold
+35%, 40% and 25% of its windows, as in EnvShip, and applied unchanged to every region. <!-- §4.2β -->
+
+The vessels of each region are assigned to training, validation and test splits (80%, 10% and 10%) by a deterministic
+hash of the MMSI, so that no vessel appears in two splits. <!-- §4.1 --> A few vessels of the new regions also appear
+in the Southern California training set; their test windows are reported separately where they matter (Table 2).
+<!-- §12.21, §12.22 --> The memory of a region (Section 4.2) is built from its training split only.
+
+Table 1
+Study areas and data at successive stages. Records in the area include the 10 km margin. Windows are all target
+windows; the headline windows of the test split are given in Table 2. <!-- T1, paper_tables.py v0.5; numbers pending the server run -->
+
+| Region | Period | Latitude (°N) | Longitude (°W) | AIS records in area | After cleaning | Points after resampling | Vessels (train / val / test) | Windows (train / val / test) | Memory windows |
+|---|---|---|---|---|---|---|---|---|---|
+| Southern California | Mar. 2025 | 30–35 | 115–120 | | | | | | |
+| Houston | Mar. 2025 | 26.5–31.5 | 92–97 | | | | | | |
+| New York–New Jersey | Mar. 2025 | 38.5–43.5 | 71–76 | | | | | | |
+| Mississippi Delta | Mar. 2025 | 27.5–32.5 | 87–92 | | | | | | |
+| San Francisco | Mar. 2025 | 35.5–40.5 | 120–125 | | | | | | |
+| Hampton Roads | Mar. 2025 | 33–38 | 75–80 | | | | | | |
+| South Florida | Mar. 2025 | 24–29 | 78–83 | | | | | | |
+| Pacific Northwest | Mar. 2025 | 45–50 | 122–127 | | | | | | |
+| San Francisco | Dec. 2025 | 35.5–40.5 | 120–125 | | | | | | |
+
+<!-- TODO: fill from paper_tables.py v0.5 T1; check that the "headline" windows are what T1 reports per split. -->
+
+### 3.4 EnvShip Track A
+
+For comparison with published results we use Track A of the EnvShip benchmark, which provides short-term windows of
+30 past and 30 future points at 20 s intervals from four sources: DMA (Danish waters, September 2025), NOAA (US waters,
+March 2025), Piraeus and Norway. <!-- §12.16, §12.21; TODO: EnvShip reference; Piraeus and Norway periods --> We use
+the benchmark's splits, which assign vessels by an MD5 hash of the MMSI, and its metrics. For our models each window is
+converted to the 1 min grid by taking every third point, and the predicted minutes are linearly interpolated back to
+the 20 s points for evaluation. <!-- §12.16 --> Because the NOAA source covers the same month and coast as our regions,
+no model trained on our regions is evaluated on EnvShip: every model is trained on the benchmark's own training split
+and evaluated once on its test split. <!-- §12.16 --> <!-- TODO: interpolation cost on test (checklist) -->
 
 ## 4. Method
 
@@ -191,7 +282,7 @@ and a lower ratio to DR, and it outperforms our M0 with *z* < −3. <!-- §12.21
 outperforms every model in Table 3 of the EnvShip paper (81.97 m against 85.5 m), and the memory reduces the ADE by a
 further 13 m. The memory model also outperforms the numbers of the model card, by 12.5%, 15.5%, 4.5% and 5.6% for DMA,
 NOAA, Piraeus and Norway. This claim concerns the deterministic single-trajectory ADE only; the minADE@6 of the card is a
-different metric (Section 6.7).
+different metric (Section 6.6).
 
 Table 4
 ADE on the DMA test set by the strata of Table 3 of the EnvShip paper, in m: ours / best value in that column of the
@@ -290,7 +381,7 @@ in each column is in bold. <!-- T5; §12.13, §12.15, §12.17, §12.18 -->
 
 <sup>a</sup> Seeds 0–2, the seeds shared with agree, as in the switch. Φ3 was trained with seeds 0–5 in Phase 3; their
 mean is 498.6, 390.3, 710.1 and 523.1 m (at most 2.2 m different), which changes no comparison.
-<sup>b</sup> Not adopted (Section 6.6).
+<sup>b</sup> Not adopted: on covered windows it was worse than agree by 10–23 m in the three transfer regions. <!-- §12.17 -->
 
 The gain comes from the content of the memory, not from capacity. With shuffled neighbours, the model with the
 retrieval-feature gate becomes worse than CV; with the gate off, agree is close to the M0 trained on Southern
@@ -337,25 +428,12 @@ in at least three of four regions. <!-- §12.23, §12.25 --> On covered windows 
 remains far from an oracle that picks the best neighbour (Houston, 291 m against 154 m on covered validation windows).
 <!-- §12.20 -->
 
-### 6.6 Negative results
+<!-- Negative results section removed (2026-12-13): the published OE papers have no such section. For the Conclusion
+(limitations / future work): moving neighbour futures along their path (Frenet frame) was better than agree in all
+seven validation regions (−4.2 to −20.8 m) but failed the easy-window condition in South Florida (+0.66 m vs +0.63 m);
+§12.17, §12.19, §12.20, §12.25, §12.26–§12.28 keep the other failed ideas. -->
 
-Table 7 lists the ideas that failed their preregistered criterion. All were evaluated on validation sets only.
-
-Table 7
-Ideas judged on validation sets against a criterion written before their run, and their outcome.
-
-| Idea | Preregistered criterion | Result |
-|---|---|---|
-| Physics branch with land and habit, trained jointly with the memory <!-- §12.17 --> | Covered windows no worse than agree + 1% | Not met in 3 of 3 transfer regions (+10 to +23 m). It is the only single model that outperforms Φ3 in all four regions; reported as an ablation (Table 6). |
-| Second retrieval tier (1 km, 30°) for uncovered windows <!-- §12.19 --> | Ceiling with an oracle | Met, but the realistic gain is about 2–8 m; not pursued. |
-| Robust combination of neighbours (geometric median, dominant mode) <!-- §12.20 --> | At least 5% better than the mean in at least 3 of 4 regions | Not met (0 of 4). The median is better by 2.5–4.6%; the mode makes hard windows worse. |
-| Information at *t*<sub>0</sub> to choose a branch (past, time of day, vessel type) <!-- §12.25 --> | Better than the largest branch in at least 3 of 4 regions | Not met (past 0 of 4, time 0 of 4, type 2 of 4). |
-| Moving neighbour futures along their path (Frenet frame) instead of in the vessel frame <!-- §12.26–§12.28 --> | Better than agree in at least 2 of 3 confirmation regions, and easy covered windows at most 1% worse | Not met. Better than agree in all seven validation regions (−4.2 to −20.8 m, all vessel CIs below zero), but in South Florida the easy covered windows were worse by 0.66 m against a limit of 0.63 m. Not adopted. |
-
-The last idea is the strongest lead for future work. Its easy-window condition was a point check without an interval,
-which we note as a weakness of our own design; the criterion was not changed after the result.
-
-### 6.7 Supplement: multiple hypotheses
+### 6.6 Supplement: multiple hypotheses
 
 The final model is deterministic. As a supplement that needs no training, we form up to six hypotheses per window, in
 the following order: the switch's own prediction; the mean trajectories of the neighbour branches (neighbours whose
@@ -366,7 +444,7 @@ already been proposed for AIS (MANTRA-AIS), so we report this only as a suppleme
 <!-- §13; TODO: MANTRA-AIS reference (arXiv 2606.06311) --> The anchors were corrected once on validation, before the
 test: in the first version, near-stationary windows turned GPS noise into outlier anchors. <!-- §12.29 -->
 
-Table 8
+Table 7
 Test min-of-*K* error, in m: minFDE for our regions and minADE for EnvShip. Memory − anchors compares, at *K* = 6, with the
 same procedure without the neighbour branches, with the 95% vessel bootstrap CI. The single hypothesis (*K* = 1) is the
 deterministic prediction of Tables 2 and 3. <!-- T7; §12.29 -->
@@ -389,11 +467,11 @@ CI includes zero or the difference is slightly positive (Norway, +0.26 m ADE). W
 the EnvShip model card (48.5, 61.1, 89.2 and 71.7 m), because the card defines neither the metric nor how its hypotheses
 are built, and the repository it points to was unavailable on 13 December 2026.
 
-### 6.8 Computational cost
+## Appendix A. Computational cost
 
-Table 9 gives the inference time per window, measured on an RTX 4090 GPU and the CPU of the same server.
+Table A.1 gives the inference time per window, measured on an RTX 4090 GPU and the CPU of the same server.
 
-Table 9
+Table A.1
 Inference time per window, in ms. <!-- §12.24, §12.22 -->
 
 | Model | CPU, batch 1 | CPU, batch 1024 | GPU, batch 1 | GPU, batch 1024 |

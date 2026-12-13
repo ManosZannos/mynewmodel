@@ -1360,6 +1360,37 @@ def test_paper_tables_lr_sweep_and_multimodal():
         shutil.rmtree(d, ignore_errors=True)
 
 
+def test_paper_tables_t1_stage_a_counts():
+    """paper_tables v0.5. T1 adds, per build, what the dataset tables of the published OE papers give: period, area
+    (°N, °W), AIS records in the area (raw − outside box − invalid position), after cleaning (kept reports), segments,
+    points after 1 min resampling (grid rows), and validation vessels."""
+    import paper_tables as PT
+    d = Path(tempfile.mkdtemp())
+    builds, sources = PT.BUILDS, PT.SOURCES
+    try:
+        b = "sf_2025-12_abc"
+        (d / b / "stageB").mkdir(parents=True)
+        (d / b / "stageF").mkdir()
+        (d / b / "build_meta.json").write_text(json.dumps({
+            "config": {"region": {"lat_min": 35.5, "lat_max": 40.5, "lon_min": -125.0, "lon_max": -120.0}},
+            "funnel": {"raw_rows": 1000, "kept_reports": 600, "segments": 7, "grid_rows": 900,
+                       "dropped": {"outside_box": 300, "invalid_position": 20, "duplicate": 80}}}), encoding="utf-8")
+        sp = {"windows": 5, "vessels": 2, "headline": 3}
+        (d / b / "stageB" / "manifest_vessel.json").write_text(json.dumps(
+            {"splits_natural": {"train": sp, "val": {**sp, "vessels": 4}, "test": sp}}), encoding="utf-8")
+        (d / b / "stageF" / "stageF_meta.json").write_text(json.dumps({"funnel": {"memory": 9, "memory_vessels": 1}}),
+                                                           encoding="utf-8")
+        PT.BUILDS, PT.SOURCES = (b,), ()
+        r = PT.t1(str(d), str(d), str(d)).iloc[0]
+        assert r["data"] == "sf 2025-12" and r["period"] == "2025-12"
+        assert r["lat (°N)"] == "35.5–40.5" and r["lon (°W)"] == "120–125"
+        assert r["AIS records in area"] == 680 and r["after cleaning"] == 600
+        assert r["segments"] == 7 and r["points after resampling"] == 900 and r["val vessels"] == 4
+    finally:
+        PT.BUILDS, PT.SOURCES = builds, sources
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def test_paper_figures_data_and_png():
     """paper_figures: F3 relative gain = (agree − M0) / M0 on EnvShip (ADE) and switch − Φ3 / Φ3 on our regions (FDE,
     primary set, clean flag by region); F4 keeps numeric N and takes the lowest fine-tuning FDE over the lr judges;

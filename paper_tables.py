@@ -28,7 +28,7 @@ import pandas as pd
 
 import phase5_final as F5
 
-VERSION = "paper-tables-v0.4"      # v0.4: T5 Phase 3 final of the switch judge, T6b lr sweep, T7 multimodal; v0.3: spec §12.22 builds, T4 knn_mean / month / stale-memory rows; v0.2: T5, T6
+VERSION = "paper-tables-v0.5"      # v0.5: T1 period, area and stage-A counts (as the dataset tables of OE papers); v0.4: T5 Phase 3 final of the switch judge, T6b lr sweep, T7 multimodal; v0.3: spec §12.22 builds, T4 knn_mean / month / stale-memory rows; v0.2: T5, T6
 SOURCES = ("dma", "noaa", "piraeus", "norway")
 BUILDS = ("sf_2025-03_4f1af1af", "socal_2025-03_b19c45d7", "houston_2025-03_7bfeb419",          # [1] = SoCal (training)
           "nynj_2025-03_e1f297e0", "miss_2025-03_84fad9f6",
@@ -74,8 +74,14 @@ def t1(dataset_root, envship_root, final_dir):
         fn = json.loads((d / "stageF" / "stageF_meta.json").read_text(encoding="utf-8"))["funnel"]
         jf = Path(final_dir) / f"final_{b}_vessel_test.parquet"
         cov = float((pd.read_parquet(jf, columns=["covered"])["covered"] == "yes").mean()) if jf.exists() else None
-        rows.append({"data": region_label(b), "train windows": mf["train"]["windows"], "train vessels": mf["train"]["vessels"],
-                     "val windows": mf["val"]["windows"], "test windows": mf["test"]["windows"],
+        bm = json.loads((d / "build_meta.json").read_text(encoding="utf-8"))
+        box, fa = bm["config"]["region"], bm["funnel"]
+        rows.append({"data": region_label(b), "period": b.split("_")[1],
+                     "lat (°N)": f"{box['lat_min']:g}–{box['lat_max']:g}", "lon (°W)": f"{-box['lon_max']:g}–{-box['lon_min']:g}",
+                     "AIS records in area": fa["raw_rows"] - fa["dropped"]["outside_box"] - fa["dropped"]["invalid_position"],
+                     "after cleaning": fa["kept_reports"], "segments": fa["segments"], "points after resampling": fa["grid_rows"],
+                     "train windows": mf["train"]["windows"], "train vessels": mf["train"]["vessels"],
+                     "val windows": mf["val"]["windows"], "val vessels": mf["val"]["vessels"], "test windows": mf["test"]["windows"],
                      "test headline": mf["test"]["headline"], "test vessels": mf["test"]["vessels"],
                      "memory windows": fn["memory"], "memory vessels": fn["memory_vessels"],
                      "test coverage": None if cov is None else round(cov, 3)})
