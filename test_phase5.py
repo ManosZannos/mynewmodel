@@ -1752,6 +1752,20 @@ def test_diag_transplant_frames():
     assert np.isclose(st["best"], 0) and st["median"] < 101 and np.isclose(st["largest"], 50)
 
 
+def test_diag_transplant_vertex_tie():
+    """v0.2: the query is closest to a corner of the member's path ((200, −100) from it, outside a left turn), so two
+    segments tie. d0 is the signed distance, −√(200² + 100²), whichever segment wins; v0.1 projected on the first
+    segment's normal (−100). The member path turns up at x = 600 of its frame and ends at (600, 2400); with rel
+    (−800, 100) the corner is at (−200, 100) of the query frame. s = corner + 3000 m, 600 m beyond the end of the
+    path, straight up → (−200, 3100), then d0 along the left normal (−1, 0) → (−200 + 223.6, 3100)."""
+    import diag_transplant as DT
+    O, P, v = 4, 10, 300.0
+    past = np.c_[-v * np.arange(O, 0, -1), np.zeros(O)][None]
+    body = np.r_[[[300.0, 0], [600, 0]], np.c_[np.full(P - 2, 600.0), v * np.arange(1, P - 1)]][None]
+    e, _ = DT.transplant(body, past, np.ones((1, O), bool), [1.0], [0.0], [[-800.0, 100]])
+    assert np.allclose(e["F"], [[-200 + np.hypot(200, 100), 3100]], atol=1e-6)
+
+
 def test_stageF_rel_pairs_and_build():
     """stageF_rel (spec §12.27): a member 100 m north of a query heading east is 100 m to its left; of a query heading
     north, a member 100 m east is 100 m to its right; Δcourse wraps into (−π, π]. On a synthetic build: rel.npz has the

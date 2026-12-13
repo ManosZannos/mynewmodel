@@ -8,7 +8,7 @@ diag_transplant.py — πώς μεταφέρεται το μέλλον ενός 
      query / μνήμης, τοποθετημένη στην πορεία του query. Η σχετική θέση (έως 250 m) και η Δπορεία (έως 22.5°) χάνονται.
   G  γεωγραφικό: το μέλλον του γείτονα στραμμένο κατά τη Δπορεία και μετατοπισμένο κατά τη σχετική του θέση στο t0.
   F  κατά μήκος της διαδρομής (Frenet): η τροχιά του γείτονα (παρελθόν, t0, μέλλον) ως καμπύλη στο πλαίσιο του query·
-     το query προβάλλεται πάνω της (s0, πλευρική απόσταση d0), προχωρά λόγο × μήκος που διένυσε ο γείτονας μετά το
+     το query προβάλλεται πάνω της (s0, πλευρική απόσταση d0 = πρόσημο × απόσταση από την καμπύλη, v0.2), προχωρά λόγο × μήκος που διένυσε ο γείτονας μετά το
      t0 του, και κρατά το d0 κάθετα στην καμπύλη. Πέρα από το τέλος: ευθεία στη διεύθυνση του τελευταίου τμήματος.
 Ανά παράθυρο και τρόπο: FDE του μέσου και του γεωμετρικού διάμεσου (ίσα βάρη), καλύτερος γείτονας, διασπορά, κλάδοι
 (άπληστη ομαδοποίηση, BRANCH_M του diag_errors), oracle κλάδου, μεγαλύτερος κλάδος. Έλεγχοι: d και Δπορεία
@@ -30,7 +30,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-VERSION = "diag-transplant-v0.1"
+VERSION = "diag-transplant-v0.2"   # v0.2: d0 = sign × distance to the path (v0.1: projection on the normal of the chosen segment, ambiguous when the query is closest to a vertex)
 VARIANTS = ("L", "G", "F")
 CHUNK = 200_000           # query-member pairs per block
 
@@ -67,7 +67,8 @@ def transplant(body, past, past_ok, ratio, dth, off):
     s = cs[r, k] + t[r, k] + ratio * (cs[:, -1] - cs[:, o])
     j = np.minimum((cs[:, :-1] <= s[:, None]).sum(1) - 1, seg.shape[1] - 1)
     n_proj = np.c_[-u[r, k, 1], u[r, k, 0]]
-    d0 = -(cp[r, k] * n_proj).sum(1)                                 # query − path, along the left normal
+    d0 = np.sign(-(cp[r, k] * n_proj).sum(1)) * np.linalg.norm(cp[r, k], axis=1)   # + = query left of the path;
+    # v0.2: the distance, not its projection on the chosen segment's normal (two segments tie at a vertex)
     n_tgt = np.where(good[r, j][:, None], np.c_[-u[r, j, 1], u[r, j, 0]], n_proj)
     F = Q[r, j] + (s - cs[r, j])[:, None] * u[r, j] + d0[:, None] * n_tgt
     bad = ~good.any(1)

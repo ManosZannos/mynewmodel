@@ -5,7 +5,7 @@ phase5_frenet.py — παραλλαγή του phase5_agree.py (spec §12.27): �
 
   μεταφορά   η τροχιά του γείτονα (παρελθόν του bank, θέση στο t0, μέλλον) γίνεται καμπύλη στο πλαίσιο της πορείας
              του query, με τη σχετική θέση και τη Δπορεία του stageF_rel.py (rel.npz)· το query προβάλλεται πάνω της
-             (s0, πλευρική απόσταση d0)· στο λεπτό t προχωρά λόγο ταχύτητας × μήκος που διένυσε ο γείτονας ως το t,
+             (s0, πλευρική απόσταση d0 = πρόσημο × απόσταση)· στο λεπτό t προχωρά λόγο ταχύτητας × μήκος που διένυσε ο γείτονας ως το t,
              και κρατά το d0 κάθετα στην καμπύλη· πέρα από το τέλος, ευθεία στη διεύθυνση του τελευταίου τμήματος.
              Καμπύλη χωρίς κανένα τμήμα > 0: η μεταφορά του phase5_agree. Ίδια με το diag_transplant.transplant (F).
   υπόλοιπα   ασυμφωνία παρελθόντος, προσοχή, πύλη, αλλοίωση (CORRUPT του phase5_agree, μαζί με το rel του γείτονα),
@@ -39,7 +39,7 @@ import loader as LD
 import phase5 as P5
 import phase5_agree as A
 
-VERSION = "phase5-frenet-v0.1"
+VERSION = "phase5-frenet-v0.1.1"   # v0.1.1 (before any run): d0 = sign × distance to the path, as diag_transplant v0.2
 S = P5.S
 EASY_REL = 0.01                     # covered easy windows: this − agree ≤ +1% of agree there (spec §12.27, fixed)
 NAME = re.compile(r"^(m5[af])_([a-z]+_\d{4}-\d{2}_[0-9a-f]{8})_([a-z]+_\d{4}-\d{2}_[0-9a-f]{8})_vessel_val_s(\d)_windows\.parquet$")
@@ -75,7 +75,8 @@ def frenet(body, past, ok, ratio, rel, dth, eps=1e-8):
     j = ((cs[..., None, :-1] <= st[..., None]).sum(-1) - 1).clamp(min=0, max=seg.shape[-2] - 1)
     uk = at(u, kk)
     n_proj = torch.stack([-uk[..., 1], uk[..., 0]], -1)
-    d0 = -(at(cp, kk) * n_proj).sum(-1, keepdim=True)
+    cpk = at(cp, kk)
+    d0 = torch.sign(-(cpk * n_proj).sum(-1, keepdim=True)) * cpk.norm(dim=-1, keepdim=True)   # same at a vertex tie
     uj = at(u, j)
     n_t = torch.where(good.gather(-1, j)[..., None], torch.stack([-uj[..., 1], uj[..., 0]], -1), n_proj)
     F = at(Q, j) + (st - cs.gather(-1, j))[..., None] * uj + d0 * n_t
