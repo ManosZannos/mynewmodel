@@ -1752,6 +1752,125 @@ def test_diag_transplant_frames():
     assert np.isclose(st["best"], 0) and st["median"] < 101 and np.isclose(st["largest"], 50)
 
 
+def test_stageF_rel_pairs_and_build():
+    """stageF_rel (spec §12.27): a member 100 m north of a query heading east is 100 m to its left; of a query heading
+    north, a member 100 m east is 100 m to its right; Δcourse wraps into (−π, π]. On a synthetic build: rel.npz has the
+    index's shape, 0 in empty slots, |rel| = index d and |dth| = index dc."""
+    import stageF_rel as SR
+    rel, dth = SR.pair_rel([[0, 0], [0, 0], [0, 0]], [0.0, np.pi / 2, 3.0], [[0, 100], [100, 0], [0, 0]], [0.1, np.pi / 2, -3.0])
+    assert np.allclose(rel, [[0, 100], [0, -100], [0, 0]], atol=1e-9)
+    assert np.allclose(dth, [-0.1, 0.0, 6.0 - 2 * np.pi])
+    d = Path(tempfile.mkdtemp())
+    try:
+        _train_build(d, pd.Timedelta(days=2))
+        meta = SR.main([str(d)])
+        ix, rl = np.load(d / "stageF" / "index.npz"), np.load(d / "stageF" / "rel.npz")
+        assert np.array_equal(rl["window_id"], ix["window_id"]) and rl["rx"].shape == ix["nb"].shape
+        e = ix["nb"] < 0
+        assert meta["checks"]["pairs"] == int((~e).sum()) > 0
+        assert (rl["rx"][e] == 0).all() and (rl["ry"][e] == 0).all() and (rl["dth"][e] == 0).all()
+        assert np.allclose(np.hypot(rl["rx"], rl["ry"])[~e], ix["d"][~e], atol=0.01)
+        assert np.allclose(np.degrees(np.abs(rl["dth"]))[~e], ix["dc"][~e], atol=1e-3)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_frenet_corrupt_moves_rel_with_neighbours():
+    """phase5_frenet.corrupt: as phase5_agree.corrupt, and each corrupted window takes the rel block of the same
+    source window as its neighbour block; windows without neighbours and the own columns never change."""
+    import phase5_frenet as PF
+    k = C.CFG["k"]
+    b0 = PF.rel_start(k)
+    c = np.random.default_rng(0).normal(size=(8, b0 + 3 * k)).astype(np.float32)
+    c[:4, :k] = np.arange(4)[:, None] * k + np.arange(k)
+    c[4:, :k] = -1
+    c0 = c.copy()
+    info = PF.corrupt({"c": c}, {"k": k, "corrupt": 0.5}, 0)
+    assert info == {"corrupted": 2, "covered": 4} and not (c[4:] != c0[4:]).any()
+    assert np.array_equal(c[:, 5 * k:b0], c0[:, 5 * k:b0])
+    for i in range(4):
+        src = [j for j in range(4) if np.array_equal(c[i, :5 * k], c0[j, :5 * k])]
+        assert len(src) == 1 and np.array_equal(c[i, b0:], c0[src[0], b0:])
+
+
+def test_frenet_judge():
+    """--judge: switch with phase5_frenet − switch with phase5_agree, 3 seeds. Covered windows: frenet 20 m better,
+    except covered easy windows of region B, 5 m worse on agree 100 m (limit +1 m) → B fails easy; uncovered windows
+    count 0 whatever the values. Region C has 2 seeds only and is skipped."""
+    import phase5_frenet as PF
+    d = Path(tempfile.mkdtemp())
+    try:
+        tr = "socal_2025-03_b19c45d7"
+        for reg, easy_worse in (("houston_2025-03_7bfeb419", False), ("miss_2025-03_84fad9f6", True)):
+            n = 40
+            cov = np.arange(n) % 2 == 0
+            tier = np.where(np.arange(n) % 4 == 0, "easy", "hard")
+            for s in range(3):
+                a = np.full(n, 100.0)
+                f = np.where(cov, 80.0, 999.0)
+                if easy_worse:
+                    f = np.where(cov & (tier == "easy"), 105.0, f)
+                for pre, fde in (("m5a", a), ("m5f", f)):
+                    pd.DataFrame({"window_id": np.arange(n), "mmsi": np.arange(n) % 10, "tier_cv": tier, "headline": 1,
+                                  "fde": fde, "n_nb": cov.astype(int)}).to_parquet(
+                        d / f"{pre}_{tr}_{reg}_vessel_val_s{s}_windows.parquet")
+        for s in range(2):
+            for pre in ("m5a", "m5f"):
+                pd.DataFrame({"window_id": [0], "mmsi": [1], "tier_cv": ["hard"], "headline": 1, "fde": [1.0],
+                              "n_nb": [1]}).to_parquet(d / f"{pre}_{tr}_nynj_2025-03_e1f297e0_vessel_val_s{s}_windows.parquet")
+        r = PF.main(["--judge", str(d / "m5f_*_windows.parquet"), "--agree", str(d / "m5a_*_windows.parquet"), "--need", "2"])
+        h, m = r["regions"]["houston_2025-03_7bfeb419"], r["regions"]["miss_2025-03_84fad9f6"]
+        assert set(r["regions"]) == {"houston_2025-03_7bfeb419", "miss_2025-03_84fad9f6"}
+        assert h["mean"] == -10.0 and h["covered_mean"] == -20.0 and h["better"] and h["easy_ok"]
+        assert m["easy_covered_mean"] == 5.0 and m["easy_limit"] == 1.0 and not m["easy_ok"] and m["better"]
+        assert r["better_regions"] == 2 and not r["pass"]
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_torch_frenet_matches_transplant():
+    """phase5_frenet.frenet (torch): the lane turn of test_diag_transplant_frames minute by minute (300 m/min, the
+    member 200 m ahead turns at x = 1100 of the query frame: (300, 0), (600, 0), (900, 0), (1100, 100) … (1100, 1900));
+    on random paths with missing past points, the last minute equals diag_transplant.transplant (F); a path that
+    does not move gives the plain transplant. End to end: stageF_rel, training (tag m5f_, rel in the context) and
+    evaluation with another build's memory."""
+    import torch
+    import diag_transplant as DT
+    import phase5_frenet as PF
+    import stageF_rel as SR
+    O, P, v = 4, 10, 300.0
+    past = np.c_[-v * np.arange(O, 0, -1), np.zeros(O)][None]
+    straight = np.c_[v * np.arange(1, P + 1), np.zeros(P)]
+    turn = np.r_[straight[:3], np.c_[np.full(P - 3, 900.0), v * np.arange(1, P - 2)]][None]
+    T = lambda a: torch.tensor(np.asarray(a, float))                       # noqa: E731
+    out = PF.frenet(T(turn), T(past), T(np.ones((1, O))), T([1.0]), T([[200.0, 0]]), T([0.0])).numpy()[0]
+    want = np.r_[[[300, 0], [600, 0], [900, 0]], np.c_[np.full(P - 3, 1100.0), 100 + v * np.arange(P - 3)]]
+    assert np.allclose(out, want, atol=1e-6)
+    rng = np.random.default_rng(0)
+    n = 200
+    body = np.cumsum(rng.normal(0, 100, size=(n, P, 2)) + [250, 0], axis=1)
+    pst = -np.cumsum(rng.normal(0, 100, size=(n, O, 2)) + [250, 0], axis=1)[:, ::-1]
+    ok = rng.random((n, O)) > 0.2
+    ratio, dth, off = rng.uniform(0.67, 1.5, n), rng.uniform(-0.39, 0.39, n), rng.normal(0, 120, size=(n, 2))
+    e, _ = DT.transplant(body, np.where(ok[..., None], pst, 0.0), ok, ratio, dth, off)
+    tf = PF.frenet(T(body), T(np.where(ok[..., None], pst, 0.0)), T(ok), T(ratio), T(off), T(dth)).numpy()
+    assert np.allclose(tf[:, -1], e["F"], atol=1e-6)
+    still = PF.frenet(T(np.zeros((1, P, 2))), T(np.zeros((1, O, 2))), T(np.ones((1, O))), T([1.0]), T([[50.0, 0]]), T([0.0]))
+    assert np.allclose(still.numpy(), 0.0)
+    d1, d2 = Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp())
+    try:
+        _train_build(d1, pd.Timedelta(days=2))
+        _train_build(d2, pd.Timedelta(days=3))
+        SR.main([str(d1)]); SR.main([str(d2)])
+        r = PF.main(["--train_build", str(d1), "--hidden", "16", "--epochs", "1", "--out_dir", str(d1 / "out")])
+        assert r["tag"].startswith("m5f_") and r["versions"]["model"] == PF.VERSION and r["arch"]["transplant"] == "frenet"
+        r2 = PF.main(["--train_build", str(d1), "--load_model", r["model_path"], "--eval_build", str(d2), "--out_dir", str(d2 / "out")])
+        w = pd.read_parquet(d2 / "out" / f"{r2['tag']}_windows.parquet")
+        assert (w.loc[w["n_nb"] == 0, "g"] == 0).all() and r2["n_params"] == r["n_params"]
+    finally:
+        shutil.rmtree(d1, ignore_errors=True); shutil.rmtree(d2, ignore_errors=True)
+
+
 def test_time_inference_bench_and_head():
     """time_inference: bench calls f warmup + reps times, syncs after each call, and returns the median of the timed
     calls only (a deterministic clock: warmup calls are not timed); head keeps the first n windows of every array."""
