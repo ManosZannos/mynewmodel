@@ -1423,6 +1423,12 @@ def test_paper_figures_data_and_png():
             assert not fig.texts and not fig._suptitle
             assert [ax.get_title(loc="left") for ax in fig.axes] == [f"({c})" for c in "abc"[:len(fig.axes)]]
             assert all(not ax.get_title() and not ax.get_title(loc="right") for ax in fig.axes)
+            # v0.3: Ocean Engineering Guide for Authors, bitmapped line drawing at full-page width: ≥ 1000 dpi, ≥ 7480 px
+            from PIL import Image
+            with Image.open(d / f"{name}.png") as im:
+                assert im.width >= 7480 and round(im.info["dpi"][0]) >= 1000
+            if name == "f3":   # v0.3: points carry the names used in the text, not the file codes
+                assert {x.get_text() for ax in fig.axes for x in ax.texts} == {PF.NAMES[n] for n in f3["name"]}
     finally:
         shutil.rmtree(d, ignore_errors=True)
 

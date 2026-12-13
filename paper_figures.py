@@ -22,13 +22,29 @@ import pandas as pd
 import paper_tables as PT
 import phase5_final as F5
 
-VERSION = "paper-figures-v0.2"   # v0.2: no titles or notes inside the figures (captions go in the text), panels (a), (b), …
+VERSION = "paper-figures-v0.3"   # v0.2: no titles or notes inside the figures (captions go in the text), panels (a), (b), …
+                                 # v0.3: Guide for Authors sizes: drawn at final width, PNG at 1000 dpi; full names
 S = PT.BUILDS[1]                                  # SoCal (training)
 CLEAN = ("sf", "hrd", "fla", "pnw", "sf 2025-12")  # clean tests (spec §12.21, §12.22)
 TRANSFER = ("houston_2025-03_7bfeb419", "nynj_2025-03_e1f297e0", "miss_2025-03_84fad9f6")
 TIERS = ("easy", "medium", "hard")
+# names used in the paper text and tables (display only; data keep the build/source codes)
+NAMES = {"dma": "DMA", "noaa": "NOAA", "piraeus": "Piraeus", "norway": "Norway",
+         "socal": "Southern California", "sf": "San Francisco", "sf 2025-12": "San Francisco (Dec.)",
+         "houston": "Houston", "nynj": "New York–New Jersey", "miss": "Mississippi Delta",
+         "hrd": "Hampton Roads", "fla": "South Florida", "pnw": "Pacific Northwest"}
+LABEL_OFFSET = {"hrd": (4, -10), "sf 2025-12": (4, -10)}   # points, default (4, 3): avoid overlapping labels
 # reference palette of the dataviz method (slots 1–3 validate all-pairs), text and grid inks
 C1, C2, C3, INK, INK2, GRID = "#257de0", "#f47230", "#00b894", "#191919", "#666666", "#e5e5e5"
+# Ocean Engineering Guide for Authors (docs/papers/oe_guide.txt), bitmapped line drawings: PNG, minimum 1000 dpi,
+# minimum width 7480 px for a full page (190 mm) and 3543 px for a single column (90 mm); text must not be
+# disproportionately small. The guide gives no font size: 8 pt labels and 7 pt ticks/legends at final size.
+DPI, FULL_MM = 1000, 190
+FS, FS_SMALL = 8, 7
+
+
+def _size(width_mm, height_mm):
+    return width_mm / 25.4, height_mm / 25.4
 
 
 # ---------------------------------------------------------------------------
@@ -94,39 +110,40 @@ def f6_data(agree_dir, builds=TRANSFER, seeds=(0, 1, 2)):
 # ---------------------------------------------------------------------------
 def _panel(ax, k):
     """Panel letter only; what each panel shows is written in the caption (docs/paper/results.md)."""
-    ax.set_title(f"({chr(ord('a') + k)})", color=INK, fontsize=10, loc="left")
+    ax.set_title(f"({chr(ord('a') + k)})", color=INK, fontsize=FS, loc="left")
 
 
 def _style(ax):
-    ax.grid(axis="y", color=GRID, linewidth=0.8)
+    ax.grid(axis="y", color=GRID, linewidth=0.5)
     ax.set_axisbelow(True)
     for side in ("top", "right"):
         ax.spines[side].set_visible(False)
     for side in ("left", "bottom"):
         ax.spines[side].set_color(INK2)
-    ax.tick_params(colors=INK2, labelsize=9)
+    ax.tick_params(colors=INK2, labelsize=FS_SMALL)
 
 
 def plot_f3(d, path):
     import matplotlib.pyplot as plt
-    fig, axes = plt.subplots(1, 2, figsize=(10, 4), dpi=200)
+    fig, axes = plt.subplots(1, 2, figsize=_size(FULL_MM, 75), dpi=DPI)
     for k, (ax, (key, ylab)) in enumerate(zip(axes, (("EnvShip", "memory − M0 (% of M0 ADE)"),
                                                     ("ours", "switch − Φ3 (% of Φ3 FDE)")))):
         p = d[d["data"] == key]
         for clean, face in ((True, C1), (False, "white")):
             q = p[p["clean"] == clean]
-            ax.scatter(100 * q["coverage"], q["gain_pct"], s=60, facecolor=face, edgecolor=C1, linewidth=2, zorder=3,
+            ax.scatter(100 * q["coverage"], q["gain_pct"], s=25, facecolor=face, edgecolor=C1, linewidth=1.2, zorder=3,
                        label=None if key == "EnvShip" else ("clean test" if clean else "test used in earlier phases"))
         for _, r in p.iterrows():
-            ax.annotate(r["name"], (100 * r["coverage"], r["gain_pct"]), xytext=(6, 4), textcoords="offset points",
-                        fontsize=8, color=INK)
-        ax.axhline(0, color=INK2, linewidth=0.8)
-        ax.set_xlabel("memory coverage of the test windows (%)", color=INK, fontsize=9)
-        ax.set_ylabel(ylab, color=INK, fontsize=9)
+            ax.annotate(NAMES.get(r["name"], r["name"]), (100 * r["coverage"], r["gain_pct"]),
+                        xytext=LABEL_OFFSET.get(r["name"], (4, 3)), textcoords="offset points",
+                        fontsize=FS_SMALL, color=INK)
+        ax.axhline(0, color=INK2, linewidth=0.6)
+        ax.set_xlabel("memory coverage of the test windows (%)", color=INK, fontsize=FS)
+        ax.set_ylabel(ylab, color=INK, fontsize=FS)
         ax.margins(y=0.12)
         _panel(ax, k)
         _style(ax)
-    axes[1].legend(frameon=False, fontsize=8, loc="lower left")
+    axes[1].legend(frameon=False, fontsize=FS_SMALL, loc="lower left")
     fig.tight_layout()
     fig.savefig(path)
     plt.close(fig)
@@ -136,25 +153,25 @@ def plot_f3(d, path):
 def plot_f4(d, path):
     import matplotlib.pyplot as plt
     regs = list(dict.fromkeys(d["region"]))
-    fig, axes = plt.subplots(1, len(regs), figsize=(4 * len(regs), 3.8), dpi=200, sharex=True)
+    fig, axes = plt.subplots(1, len(regs), figsize=_size(FULL_MM, 70), dpi=DPI, sharex=True)
     axes = np.atleast_1d(axes)
     for k, (ax, reg) in enumerate(zip(axes, regs)):
         p = d[d["region"] == reg]
         for col, color, label in (("memory", C1, "memory (no training)"), ("finetune_best", C2, "fine-tuning, best lr"),
                                   ("scratch", C3, "from scratch")):
-            ax.plot(p["N"], p[col], color=color, linewidth=2, marker="o", markersize=5, label=label)
-        ax.axhline(p["m0_region_all_days"].iloc[0], color=INK2, linewidth=1, linestyle="--",
+            ax.plot(p["N"], p[col], color=color, linewidth=1.2, marker="o", markersize=3, label=label)
+        ax.axhline(p["m0_region_all_days"].iloc[0], color=INK2, linewidth=0.8, linestyle="--",
                    label="M0 trained on all days")
         ax.set_xscale("log")
         ax.set_xticks(sorted(p["N"].unique()))
         ax.set_xticklabels([str(n) for n in sorted(p["N"].unique())])
         ax.minorticks_off()
-        ax.set_xlabel("days of data from the new region (N)", color=INK, fontsize=9)
+        ax.set_xlabel("days of data from the new region ($N$)", color=INK, fontsize=FS)
         _panel(ax, k)
         _style(ax)
-    axes[0].set_ylabel("FDE at 10 min (m)", color=INK, fontsize=9)
+    axes[0].set_ylabel("FDE at 10 min (m)", color=INK, fontsize=FS)
     h, lab = axes[0].get_legend_handles_labels()
-    fig.legend(h, lab, frameon=False, fontsize=8, loc="upper center", ncol=4)
+    fig.legend(h, lab, frameon=False, fontsize=FS_SMALL, loc="upper center", ncol=4)
     fig.tight_layout(rect=(0, 0, 1, 0.92))
     fig.savefig(path)
     plt.close(fig)
@@ -164,7 +181,7 @@ def plot_f4(d, path):
 def plot_f6(d, path):
     import matplotlib.pyplot as plt
     regs = list(dict.fromkeys(d["region"]))
-    fig, axes = plt.subplots(1, len(regs), figsize=(4 * len(regs), 3.6), dpi=200, sharey=True)
+    fig, axes = plt.subplots(1, len(regs), figsize=_size(FULL_MM, 65), dpi=DPI, sharey=True)
     axes = np.atleast_1d(axes)
     for j, (ax, reg) in enumerate(zip(axes, regs)):
         p = d[d["region"] == reg]
@@ -172,19 +189,19 @@ def plot_f6(d, path):
             data = [p[(p["memory"] == mem) & (p["tier"] == t)]["g"].to_numpy() for t in TIERS]
             pos = np.arange(len(TIERS)) + (k - 0.5) * 0.36
             bp = ax.boxplot(data, positions=pos, widths=0.3, patch_artist=True, showfliers=False,
-                            medianprops={"color": INK, "linewidth": 1.5}, whiskerprops={"color": INK2},
-                            capprops={"color": INK2}, boxprops={"linewidth": 0})
+                            medianprops={"color": INK, "linewidth": 1.0}, whiskerprops={"color": INK2, "linewidth": 0.6},
+                            capprops={"color": INK2, "linewidth": 0.6}, boxprops={"linewidth": 0})
             for b in bp["boxes"]:
                 b.set_facecolor(color)
-            ax.plot([], [], color=color, linewidth=8, label=f"{mem} memory")
+            ax.plot([], [], color=color, linewidth=5, label=f"{mem} memory")
         ax.set_xticks(range(len(TIERS)))
         ax.set_xticklabels(TIERS)
         ax.set_ylim(0, 1)
         _panel(ax, j)
         _style(ax)
-    axes[0].set_ylabel("gate g", color=INK, fontsize=9)
+    axes[0].set_ylabel("gate $g$", color=INK, fontsize=FS)
     h, lab = axes[0].get_legend_handles_labels()
-    fig.legend(h, lab, frameon=False, fontsize=8, loc="upper center", ncol=2)
+    fig.legend(h, lab, frameon=False, fontsize=FS_SMALL, loc="upper center", ncol=2)
     fig.tight_layout(rect=(0, 0, 1, 0.92))
     fig.savefig(path)
     plt.close(fig)
