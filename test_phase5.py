@@ -1720,6 +1720,38 @@ def test_diag_maneuvers_attractors_need_an_opening():
     assert np.isnan(att[:2]).all() and np.allclose(att[2][0], 0.0)
 
 
+def test_diag_transplant_frames():
+    """diag_transplant (spec §12.26), member paths at 300 m/min on the minute grid, OBS 4, PRED 10.
+    1) Same course, member 200 m ahead, its path turns 90° left at x = 900 of its own frame (minute 3). A query in the
+    same lane turns at x = 1100 and ends at (1100, 1900): F gives exactly that; L (the member's displacement)
+    (900, 2100); G (the member's own endpoint) (1100, 2100).
+    2) Member 100 m to the left on a straight path: F keeps the query's lane, (3000, 0); G (3000, 100).
+    3) Member course 20° to the left, through the query's position: G and F 3000·(cos 20°, sin 20°); L (3000, 0).
+    4) Speed ratio 0.5: L and F (1500, 0). 5) A missing past point is filled; a path of one point falls back to L."""
+    import diag_transplant as DT
+    O, P, v = 4, 10, 300.0
+    past = np.c_[-v * np.arange(O, 0, -1), np.zeros(O)][None].repeat(5, 0)
+    ok = np.ones((5, O), bool)
+    ok[4, 1] = False
+    straight = np.c_[v * np.arange(1, P + 1), np.zeros(P)]
+    turn = np.r_[straight[:3], np.c_[np.full(P - 3, 900.0), v * np.arange(1, P - 2)]]
+    body = np.stack([turn, straight, straight, straight, straight])
+    ratio = np.array([1, 1, 1, 0.5, 1.0])
+    dth = np.array([0, 0, -np.radians(20), 0, 0])
+    off = np.array([[200.0, 0], [0, 100], [0, 0], [0, 0], [0, 0]])
+    e, fb = DT.transplant(body, past, ok, ratio, dth, off)
+    c, s = 3000 * np.cos(np.radians(20)), 3000 * np.sin(np.radians(20))
+    assert np.allclose(e["F"], [[1100, 1900], [3000, 0], [c, s], [1500, 0], [3000, 0]], atol=1e-6)
+    assert np.allclose(e["L"], [[900, 2100], [3000, 0], [3000, 0], [1500, 0], [3000, 0]])
+    assert np.allclose(e["G"], [[1100, 2100], [3000, 100], [c, s], [3000, 0], [3000, 0]], atol=1e-6)
+    assert fb == 0.0
+    e1, fb1 = DT.transplant(np.zeros((1, P, 2)), np.zeros((1, O, 2)), np.ones((1, O), bool), [1.0], [0.0], [[50.0, 0]])
+    assert fb1 == 1.0 and np.allclose(e1["F"], e1["L"])
+    st = DT.window_stats(np.array([[0.0, 0], [100, 0], [1000, 0]]), np.array([0.0, 0]))
+    assert st["branches"] == 2 and np.isclose(st["oracle_branch"], 50) and np.isclose(st["mean"], 1100 / 3)
+    assert np.isclose(st["best"], 0) and st["median"] < 101 and np.isclose(st["largest"], 50)
+
+
 def test_time_inference_bench_and_head():
     """time_inference: bench calls f warmup + reps times, syncs after each call, and returns the median of the timed
     calls only (a deterministic clock: warmup calls are not timed); head keeps the first n windows of every array."""
