@@ -68,6 +68,8 @@ features come from OpenStreetMap land polygons minus water polygons; a window wi
 land is removed, since such points are errors (trailers, ramps or gaps in the map). <!-- §5, §4.2β; TODO: OSM
 reference and snapshot dates (2026-10-29, 2026-12-01, 2026-12-09) --> Table 1 gives the numbers of reports at each
 stage; in every region the numbers close, that is, the input equals the output plus every documented removal.
+Cleaning removes 0.4–2.2% of the reports in the area. The resampled grid has more points than there are reports,
+because moving vessels report about every 70 s (median) and the grid step is 60 s. <!-- T1; §2 -->
 
 ### 3.3 Windows and splits
 
@@ -85,29 +87,34 @@ in the Southern California training set; their test windows are reported separat
 <!-- §12.21, §12.22 --> The memory of a region (Section 4.2) is built from its training split only.
 
 Table 1
-Study areas and data at successive stages. Records in the area include the 10 km margin. Windows are all target
-windows; the headline windows of the test split are given in Table 2. <!-- T1, paper_tables.py v0.5; numbers pending the server run -->
+Study areas and data at successive stages. Records in the area include the 10 km margin. Vessels and windows are all
+target vessels and windows of each split; the headline test windows, and the vessels they come from, are given in
+Table 2. <!-- T1, paper_tables.py v0.5, server run 2026-12-13 -->
 
 | Region | Period | Latitude (°N) | Longitude (°W) | AIS records in area | After cleaning | Points after resampling | Vessels (train / val / test) | Windows (train / val / test) | Memory windows |
 |---|---|---|---|---|---|---|---|---|---|
-| Southern California | Mar. 2025 | 30–35 | 115–120 | | | | | | |
-| Houston | Mar. 2025 | 26.5–31.5 | 92–97 | | | | | | |
-| New York–New Jersey | Mar. 2025 | 38.5–43.5 | 71–76 | | | | | | |
-| Mississippi Delta | Mar. 2025 | 27.5–32.5 | 87–92 | | | | | | |
-| San Francisco | Mar. 2025 | 35.5–40.5 | 120–125 | | | | | | |
-| Hampton Roads | Mar. 2025 | 33–38 | 75–80 | | | | | | |
-| South Florida | Mar. 2025 | 24–29 | 78–83 | | | | | | |
-| Pacific Northwest | Mar. 2025 | 45–50 | 122–127 | | | | | | |
-| San Francisco | Dec. 2025 | 35.5–40.5 | 120–125 | | | | | | |
+| Southern California | Mar. 2025 | 30–35 | 115–120 | 15,114,307 | 14,954,912 | 21,230,765 | 1,792 / 230 / 264 | 402,423 / 49,674 / 50,374 | 365,291 |
+| Houston | Mar. 2025 | 26.5–31.5 | 92–97 | 33,990,834 | 33,855,854 | 45,320,051 | 2,562 / 322 / 328 | 1,666,874 / 234,249 / 240,038 | 1,485,125 |
+| New York–New Jersey | Mar. 2025 | 38.5–43.5 | 71–76 | 18,037,582 | 17,948,392 | 24,486,167 | 1,648 / 187 / 178 | 916,656 / 97,654 / 92,270 | 827,905 |
+| Mississippi Delta | Mar. 2025 | 27.5–32.5 | 87–92 | 40,165,557 | 39,769,501 | 51,871,849 | 2,714 / 322 / 351 | 1,775,409 / 247,971 / 262,631 | 1,604,154 |
+| San Francisco | Mar. 2025 | 35.5–40.5 | 120–125 | 6,242,190 | 6,104,391 | 8,735,589 | 960 / 112 / 110 | 179,680 / 26,312 / 23,129 | 164,645 |
+| Hampton Roads | Mar. 2025 | 33–38 | 75–80 | 11,146,185 | 11,084,280 | 15,446,084 | 1,641 / 197 / 185 | 566,534 / 68,055 / 54,016 | 505,601 |
+| South Florida | Mar. 2025 | 24–29 | 78–83 | 30,262,814 | 29,856,520 | 40,450,324 | 5,323 / 643 / 656 | 821,190 / 91,615 / 98,286 | 729,408 |
+| Pacific Northwest | Mar. 2025 | 45–50 | 122–127 | 34,333,910 | 33,973,598 | 47,151,732 | 3,012 / 357 / 375 | 880,611 / 107,968 / 126,254 | 788,637 |
+| San Francisco | Dec. 2025 | 35.5–40.5 | 120–125 | 6,776,447 | 6,737,123 | 9,523,892 | 885 / 104 / 101 | 291,339 / 35,392 / 31,500 | 265,528 |
 
-<!-- TODO: fill from paper_tables.py v0.5 T1; check that the "headline" windows are what T1 reports per split. -->
+<!-- Segments (T1): SoCal 143,909; Houston 133,755; nynj 70,559; miss 254,998; sf 57,687; hrd 63,581; fla 415,963;
+pnw 399,861; sf Dec 30,694. -->
 
 ### 3.4 EnvShip Track A
 
 For comparison with published results we use Track A of the EnvShip benchmark, which provides short-term windows of
 30 past and 30 future points at 20 s intervals from four sources: DMA (Danish waters, September 2025), NOAA (US waters,
 March 2025), Piraeus and Norway. <!-- §12.16, §12.21; TODO: EnvShip reference; Piraeus and Norway periods --> We use
-the benchmark's splits, which assign vessels by an MD5 hash of the MMSI, and its metrics. For our models each window is
+the benchmark's splits, which assign vessels by an MD5 hash of the MMSI, and its metrics. The training, validation and
+test splits hold 120,000, 15,000 and 15,000 windows for DMA and 48,000, 6,000 and 6,000 for each of the other sources;
+the training splits come from 3,307, 2,727, 1,447 and 554 vessels and the test splits from 341, 335, 162 and 65
+vessels for DMA, NOAA, Piraeus and Norway. <!-- T1 --> For our models each window is
 converted to the 1 min grid by taking every third point, and the predicted minutes are linearly interpolated back to
 the 20 s points for evaluation. <!-- §12.16 --> Because the NOAA source covers the same month and coast as our regions,
 no model trained on our regions is evaluated on EnvShip: every model is trained on the benchmark's own training split
