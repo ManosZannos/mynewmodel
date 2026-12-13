@@ -10,6 +10,8 @@ paper_tables.py — πίνακες του paper από τα αρχεία απο�
   T5  ablations στο val (FDE κύριας, μέσος seeds): knn_mean (G = 24 h), M0 SoCal, τελικό Φ3, μνήμη v0.3 και agree με
       κανονική / ανακατεμένη μνήμη / gate off, διακόπτης· g στα καλυμμένα
   T6  ποσότητα δεδομένων στο val (judge_step4 του agree): μνήμη / fine-tuning / από την αρχή ανά N, μνήμη − fine-tuning
+  T6b fine-tuning ανά lr (§12.24): ένα judge_step4 ανά lr, το καλύτερο lr ανά περιοχή και N, μνήμη − αυτό (CI ανά πλοίο)
+  T7  πολυτροπική έξοδος, test (§12.29, multimodal.py): min@1/3/6, άγκυρες μόνο, μνήμη − άγκυρες @6, ανά ομάδα
 
     python paper_tables.py            # → reports/paper/tables.md και T*.csv
 """
@@ -26,7 +28,7 @@ import pandas as pd
 
 import phase5_final as F5
 
-VERSION = "paper-tables-v0.3"      # v0.3: spec §12.22 builds, T4 knn_mean / month / stale-memory rows; v0.2: T5, T6
+VERSION = "paper-tables-v0.4"      # v0.4: T5 Phase 3 final of the switch judge, T6b lr sweep, T7 multimodal; v0.3: spec §12.22 builds, T4 knn_mean / month / stale-memory rows; v0.2: T5, T6
 SOURCES = ("dma", "noaa", "piraeus", "norway")
 BUILDS = ("sf_2025-03_4f1af1af", "socal_2025-03_b19c45d7", "houston_2025-03_7bfeb419",          # [1] = SoCal (training)
           "nynj_2025-03_e1f297e0", "miss_2025-03_84fad9f6",
@@ -181,6 +183,7 @@ def t5(ceiling_dir, model_dir, agree_dir):
                 if suffix != "_gateoff":
                     row[f"{name}{label} g(cov)"] = g
         row["switch"] = sw.get(b, {}).get("fde")
+        row["Phase 3 final (switch seeds)"] = sw.get(b, {}).get("final")   # seeds shared with agree (§12.18)
         rows.append(row)
     return pd.DataFrame(rows)
 
@@ -199,6 +202,51 @@ def t6(step4_json):
     return pd.DataFrame(rows)
 
 
+def lr_of(path, base_lr="1e-4"):
+    """Learning rate of a judge_step4.json from its folder (reports/phase5_ft_lr<lr>/), else the §12.14 base lr."""
+    m = re.search(r"phase5_ft_lr([^/\\]+)$", str(Path(path).parent))
+    return m.group(1) if m else base_lr
+
+
+def t6_lr(files):
+    """Per region and N: fine-tuning FDE per lr, the lr with the lowest FDE, and memory − that fine-tuning (from the
+    judge of that lr, with its vessel CI). The memory is the same in every judge (agree, §12.24)."""
+    js = {lr_of(f): json.loads(Path(f).read_text(encoding="utf-8")) for f in files}
+    lrs = sorted(js, key=float)
+    rows = []
+    for reg in js[lrs[0]]["regions"]:
+        for n, c in js[lrs[0]]["regions"][reg]["curve"].items():
+            ft = {lr: js[lr]["regions"][reg]["curve"][n].get("finetune") for lr in lrs}
+            if all(v is None for v in ft.values()):
+                continue
+            best = min((lr for lr in lrs if ft[lr] is not None), key=lambda lr: ft[lr])
+            v = js[best]["regions"][reg]["curve"][n].get("mem_vs_ft") or {}
+            rows.append({"region (val)": reg.split("_")[0], "N days": n, "memory": c.get("memory"),
+                         **{f"fine-tuning lr {lr}": ft[lr] for lr in lrs}, "best lr": best,
+                         "memory − best fine-tuning": None if not v else
+                         f"{v['mean']:+.1f} ± {v['se']:.1f} (z {v['z']}, CI {v.get('vessel_boot_ci95')})"})
+    return pd.DataFrame(rows)
+
+
+T7_GROUPS = ("all", "covered", "uncovered", "tier_easy", "tier_hard")
+
+
+def t7(mm_json):
+    """multimodal.py test JSON: per region and group, min-of-K (FDE on our regions, ADE on EnvShip)."""
+    j = json.loads(Path(mm_json).read_text(encoding="utf-8"))
+    tabs = [(region_label(b), "FDE", r["table"]) for b, r in j.get("ours", {}).items()]
+    tabs += [(f"EnvShip {s}", "ADE", r["ade"]["table"]) for s, r in j.get("envship", {}).items()]
+    rows = []
+    for name, metric, tab in tabs:
+        for g in T7_GROUPS:
+            if g in tab:
+                r = tab[g]
+                rows.append({"data": name, "metric": metric, "group": g, "n": r["n"], "@1": r["mem_1"], "@3": r["mem_3"],
+                             "@6": r["mem_6"], "anchors only @6": r["anc_6"],
+                             "memory − anchors @6 [CI]": "{:+.2f} [{}, {}]".format(*r["mem_minus_anchors_6"])})
+    return pd.DataFrame(rows)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dataset_root", default="dataset")
@@ -210,6 +258,9 @@ def main(argv=None):
     ap.add_argument("--model_dir", default="reports/phase5_model")
     ap.add_argument("--agree_dir", default="reports/phase5_agree")
     ap.add_argument("--step4", default="reports/phase5_agree/judge_step4.json")
+    ap.add_argument("--step4_lr", default="reports/phase5_ft_lr*/judge_step4.json",
+                    help="judge_step4 του καθενός lr του §12.24· μαζί με το --step4 (lr 1e-4)")
+    ap.add_argument("--multimodal", default="reports/multimodal/multimodal_test_both.json")
     ap.add_argument("--out_dir", default="reports/paper")
     a = ap.parse_args(argv)
     out = Path(a.out_dir)
@@ -218,6 +269,11 @@ def main(argv=None):
               "T3 DMA strata (EnvShip Table 3 columns)": t3(a.envship_dir), "T4 our regions, test (FDE m)": t4(a.final_dir, a.stale_dir),
               "T5 ablations, val (FDE m)": t5(a.ceiling_dir, a.model_dir, a.agree_dir),
               "T6 data quantity, val (FDE m)": t6(a.step4)}
+    lr_files = sorted(glob.glob(a.step4_lr)) + [a.step4]
+    if len(lr_files) > 1:
+        tables["T6b fine-tuning per lr, val (FDE m)"] = t6_lr(lr_files)
+    if Path(a.multimodal).exists():
+        tables["T7 multiple hypotheses, test (min-of-K, m)"] = t7(a.multimodal)
     md = [f"<!-- {VERSION} -->"]
     for name, t in tables.items():
         t.to_csv(out / f"{name.split()[0]}.csv", index=False)

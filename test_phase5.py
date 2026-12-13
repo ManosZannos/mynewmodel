@@ -1305,12 +1305,14 @@ def test_paper_tables_val_ablations_and_data_quantity():
                     (d / sub / f"{pre}_{PT.BUILDS[1]}_{b}_vessel_val_s{k}{suf}.json").write_text(json.dumps(
                         {"metrics": {"headline": {"FDE": f + add}}, "gate": {"headline": {"g_mean_covered": 0.1 * (k + 1)}}}),
                         encoding="utf-8")
-        (d / "m5a" / "judge_switch.json").write_text(json.dumps({"regions": {b: {"fde": 309.7}}}), encoding="utf-8")
+        (d / "m5a" / "judge_switch.json").write_text(json.dumps({"regions": {b: {"fde": 309.7, "final": 390.2}}}),
+                                                     encoding="utf-8")
         t5 = PT.t5(str(d / "ceil"), str(d / "m5"), str(d / "m5a"))
         r = t5.iloc[0]
         assert len(t5) == 1 and r["region (val)"] == "houston" and r["knn_mean (G=24h)"] == 378.3
         assert r["agree"] == 311.0 and r["agree shuffled"] == 811.0 and r["v0.3 gate off"] == 471.0
         assert r["agree g(cov)"] == 0.15 and r["switch"] == 309.7
+        assert r["Phase 3 final"] == 390.3 and r["Phase 3 final (switch seeds)"] == 390.2      # v0.4: both Φ3 values
         (d / "s4.json").write_text(json.dumps({"regions": {b: {"n": 10, "ref": {"m0_region_all_days": 427.9}, "curve": {
             "1": {"memory": 351.5, "finetune": 444.3, "scratch": 447.6,
                   "mem_vs_ft": {"mean": -92.8, "se": 1.0, "z": -92.8, "vessel_boot_ci95": [-100.0, -85.0]}},
@@ -1321,6 +1323,41 @@ def test_paper_tables_val_ablations_and_data_quantity():
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
+
+
+def test_paper_tables_lr_sweep_and_multimodal():
+    """paper_tables v0.4. T6b: the lr of each judge_step4 comes from its folder (phase5_ft_lr<lr>, else 1e-4); per
+    region and N the lowest fine-tuning FDE picks the lr, and memory − fine-tuning is read from that lr's judge.
+    T7: one row per region and group from the multimodal JSON, FDE for our regions and ADE for EnvShip."""
+    import paper_tables as PT
+    d = Path(tempfile.mkdtemp())
+    try:
+        b = PT.BUILDS[2]
+        files = []
+        for lr, ft in (("1e-4", 438.6), ("3e-5", 440.3), ("1e-3", 437.0)):
+            f = d / ("base" if lr == "1e-4" else f"phase5_ft_lr{lr}") / "judge_step4.json"
+            f.parent.mkdir()
+            f.write_text(json.dumps({"regions": {b: {"n": 10, "ref": {}, "curve": {
+                "7": {"memory": 311.5, "finetune": ft,
+                      "mem_vs_ft": {"mean": 311.5 - ft, "se": 1.0, "z": -9.9, "vessel_boot_ci95": [ft - 450, ft - 420]}},
+                "all": {"memory": 299.2}}}}}), encoding="utf-8")
+            files.append(str(f))
+        assert [PT.lr_of(f) for f in files] == ["1e-4", "3e-5", "1e-3"]
+        t = PT.t6_lr(files)
+        r = t.iloc[0]
+        assert len(t) == 1 and r["N days"] == "7" and r["best lr"] == "1e-3" and r["fine-tuning lr 3e-5"] == 440.3
+        assert list(t.columns[3:6]) == ["fine-tuning lr 3e-5", "fine-tuning lr 1e-4", "fine-tuning lr 1e-3"]
+        assert r["memory − best fine-tuning"].startswith("-125.5 ± 1.0") and "[-13.0, 17.0]" in r["memory − best fine-tuning"]
+        row = {"n": 5, "mem_1": 3.0, "mem_3": 2.0, "mem_6": 1.0, "anc_3": 2.5, "anc_6": 1.5,
+               "mem_minus_anchors_6": [-0.5, -0.8, -0.2], "min6_minus_1": [-2.0, -3.0, -1.0]}
+        (d / "mm.json").write_text(json.dumps({"ours": {b: {"table": {"all": row, "tier_hard": row}}},
+                                               "envship": {"dma": {"ade": {"table": {"all": row}}, "fde": {"table": {}}}}}),
+                                   encoding="utf-8")
+        t = PT.t7(str(d / "mm.json"))
+        assert list(t["data"]) == ["houston", "houston", "EnvShip dma"] and list(t["metric"]) == ["FDE", "FDE", "ADE"]
+        assert list(t["group"]) == ["all", "tier_hard", "all"] and t.iloc[0]["memory − anchors @6 [CI]"] == "-0.50 [-0.8, -0.2]"
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
 
 
 def test_knn_eval_is_the_ceiling_knn_and_final_judge_reports_it():
