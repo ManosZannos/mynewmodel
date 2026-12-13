@@ -1,8 +1,8 @@
 # Draft: Method, protocol and results
 
 Status: first draft (2026-12-13). Every number comes from `docs/specification.md`; the section is given in an HTML
-comment next to it. Tables marked *(generated)* must be replaced by the output of `paper_tables.py` before submission,
-which also adds the ± std over seeds that the spec does not quote everywhere. Order of writing follows
+comment next to it. Tables 2, 4, 5, 6 and 7 were checked against `paper_tables.py` v0.4 (`reports/paper/tables.md`,
+2026-12-13). Order of writing follows
 `docs/paper_blueprint.md` §8 (results first, then method and protocol).
 
 Open points are marked **[TODO]**.
@@ -134,26 +134,28 @@ Parameters, read from the checkpoints <!-- §12.21 -->:
 Table 4 gives FDE on the test sets of the nine regions. All models were trained on SoCal; only the memory and the habit
 map come from the evaluated region.
 
-**Table 4.** Test, FDE at 10 min (m), mean of seeds 0–2. The last column is switch − Φ3, the paired per-seed
-difference ± SE, with z and the 95% vessel-bootstrap CI. *(generated: `paper_tables.py` T4)*
-<!-- §12.21, §12.22 -->
+**Table 4.** Test, FDE at 10 min (m), mean ± std over seeds 0–2 (`paper_tables.py` v0.4, T4). Switch − Φ3 is the
+paired per-seed difference ± SE, with z and the 95% vessel-bootstrap CI. <!-- §12.21, §12.22 -->
 
-| Region | Windows | Coverage | CV | LSTM | M0 | Φ3 | `agree` | **Switch** | Switch − Φ3 |
-|---|---|---|---|---|---|---|---|---|---|
-| *Clean tests* | | | | | | | | | |
-| sf (Mar) | 20,386 | 50.3% | 699.6 | 576.2 | 548.2 | 484.7 | 447.3 | **435.3** | −49.4 ± 1.2 (z −41.3, [−78.9, −18.0]) |
-| hrd¹ | 45,836 | 43.4% | 588.9 | 509.7 | 484.3 | 445.5 | 405.2 | **397.2** | −48.3 ± 1.8 (z −27.3, [−60.5, −37.3]) |
-| fla | 87,076 | 40.2% | 623.1 | 537.5 | 508.9 | 473.9 | 442.9 | **433.0** | −41.0 ± 1.1 (z −38.7, [−67.7, −24.1]) |
-| pnw | 101,893 | 62.0% | 1076.8 | 831.4 | 804.2 | 697.5 | 628.4 | **590.9** | −106.6 ± 3.5 (z −30.8, [−170.7, −56.3]) |
-| sf (Dec) | 28,156 | 43.0% | 923.7 | 688.8 | 679.7 | 595.4 | 506.7 | **497.8** | −97.6 ± 0.4 (z −255.3, [−190.0, −23.7]) |
-| *Test sets used in earlier phases* | | | | | | | | | |
-| SoCal (training region) | 42,603 | 45.6% | 803.4 | 581.4 | 599.7 | 503.6 | 521.3 | **496.4** | −7.2 ± 2.1 (z −3.4, [−10.7, −3.7]) |
-| Houston | 188,248 | 82.8% | 555.9 | 456.5 | 433.8 | 360.0 | 266.5 | **264.1** | −95.8 ± 3.4 (z −28.1, [−112.7, −82.4]) |
-| nynj | 79,519 | 68.2% | 1190.0 | 969.4 | 932.1 | 813.5 | 639.4 | **632.1** | −181.4 ± 5.4 (z −33.8, [−265.4, −105.1]) |
-| miss | 192,957 | 78.7% | 833.3 | 651.1 | 623.1 | 530.4 | 402.5 | **399.0** | −131.3 ± 6.4 (z −20.5, [−146.3, −118.3]) |
+| Region | Windows (vessels) | Coverage | CV | LSTM | M0 | Φ3 | knn_mean | `agree` | **Switch** | Switch − Φ3 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| *Clean tests* | | | | | | | | | | |
+| sf (Mar) | 20,386 (107) | 50.3% | 699.6 | 576.2 ± 1.8 | 548.2 ± 2.3 | 484.7 ± 3.8 | 553.2 | 447.3 ± 2.8 | **435.3 ± 3.3** | −49.4 ± 1.2 (z −41.3, [−78.9, −18.0]) |
+| hrd¹ | 45,836 (183) | 43.4% | 588.9 | 509.7 ± 3.0 | 484.3 ± 3.5 | 445.5 ± 2.8 | 491.8 | 405.2 ± 1.2 | **397.2 ± 0.6** | −48.3 ± 1.8 (z −27.3, [−60.5, −37.3]) |
+| fla | 87,076 (652) | 40.2% | 623.1 | 537.5 ± 3.2 | 508.9 ± 5.0 | 473.9 ± 2.8 | 518.4 | 442.9 ± 1.1 | **433.0 ± 2.0** | −41.0 ± 1.1 (z −38.7, [−67.7, −24.1]) |
+| pnw | 101,893 (372) | 62.0% | 1076.8 | 831.4 ± 0.6 | 804.2 ± 8.1 | 697.5 ± 3.0 | 749.5 | 628.4 ± 8.7 | **590.9 ± 3.5** | −106.6 ± 3.5 (z −30.8, [−170.7, −56.3]) |
+| sf (Dec) | 28,156 (98) | 43.0% | 923.7 | 688.8 ± 2.1 | 679.7 ± 4.1 | 595.4 ± 1.5 | 564.1 | 506.7 ± 1.2 | **497.8 ± 1.8** | −97.6 ± 0.4 (z −255.3, [−190.0, −23.7]) |
+| sf (Dec), March memory² | 28,156 (98) | 49.4% | 923.7 | 688.8 ± 2.1 | 679.7 ± 4.1 | 595.4 ± 1.5 | 650.5 | 548.8 ± 3.3 | **531.2 ± 2.6** | −64.2 ± 1.8 (z −35.2, [−104.1, −26.2]) |
+| *Test sets used in earlier phases* | | | | | | | | | | |
+| SoCal (training region) | 42,603 (262) | 45.6% | 803.4 | 581.4 ± 2.3 | 599.7 ± 3.1 | 503.6 ± 1.2 | 650.7 | 521.3 ± 3.8 | **496.4 ± 2.9** | −7.2 ± 2.1 (z −3.4, [−10.7, −3.7]) |
+| Houston | 188,248 (327) | 82.8% | 555.9 | 456.5 ± 0.9 | 433.8 ± 2.4 | 360.0 ± 5.3 | 324.1 | 266.5 ± 1.8 | **264.1 ± 1.4** | −95.8 ± 3.4 (z −28.1, [−112.7, −82.4]) |
+| nynj | 79,519 (176) | 68.2% | 1190.0 | 969.4 ± 1.7 | 932.1 ± 11.2 | 813.5 ± 3.6 | 696.8 | 639.4 ± 9.3 | **632.1 ± 9.1** | −181.4 ± 5.4 (z −33.8, [−265.4, −105.1]) |
+| miss | 192,957 (346) | 78.7% | 833.3 | 651.1 ± 0.1 | 623.1 ± 2.8 | 530.3 ± 10.5 | 486.7 | 402.5 ± 2.8 | **399.0 ± 2.0** | −131.3 ± 6.4 (z −20.5, [−146.3, −118.3]) |
 
 ¹ Windows of vessels not in the SoCal training set (`seen_mmsi` = 0). For the other regions this subset is all
 windows. <!-- §12.21, §12.22 -->
+
+² Memory of sf in March 2025 (nine months older, without the 24 h rule); Φ3 uses the December habit map.
 
 **Findings:**
 - **The switch beats Φ3, M0 and the LSTM in all nine regions, with every vessel-bootstrap CI below 0.** Against M0 and
@@ -182,27 +184,27 @@ We first checked that our use of the benchmark matches the published results:
 
 <!-- §12.21 -->
 
-**Table 2.** EnvShip Track A, test, ADE (m), mean of 5 seeds. *(generated: `paper_tables.py` T2, with ± std)*
+**Table 2.** EnvShip Track A, test, ADE and FDE (m), mean ± std over 5 seeds (`paper_tables.py` v0.4, T2).
 <!-- §12.21 -->
 
-| Source | Memory (`agree`) | Best published, paper² | Model card³ | Memory − M0 (z) | Memory / DR (best published / paper DR) | Memory FDE |
-|---|---|---|---|---|---|---|
-| DMA | **68.90** | 85.5 (LSTM + SDF) | 78.74 | −13.07 ± 0.16 (z −81.8) | 0.753 (0.933) | 166.4 |
-| NOAA | **82.05** | 91.7 (TCN, multi-source) | 97.12 | −10.21 ± 0.73 (z −13.9) | 0.792 (0.861) | 202.9 |
-| Piraeus | **133.58** | 142.1 (LSTM + SDF, multi-source) | 139.82 | −32.96 ± 0.91 (z −36.1) | 0.686 (—) | 326.6 |
-| Norway | **100.63** | 108.4 (DR) | 106.61 | −0.81 ± 0.23 (z −3.4) | 0.929 (1.000) | 228.8 |
+| Source | DR (ours / paper) | Best published, paper² | Model card³ | M0 (ours) | **Memory** | Memory − M0 (z) | Memory / DR (best published / paper DR) | Memory FDE |
+|---|---|---|---|---|---|---|---|---|
+| DMA | 91.56 / 91.6 | 85.5 (LSTM + SDF) | 78.74 | 81.97 ± 0.29 | **68.90 ± 0.39** | −13.07 ± 0.16 (z −81.8) | 0.752 (0.933) | 166.42 ± 1.01 |
+| NOAA | 103.65 / 106.5 | 91.7 (TCN, multi-source) | 97.12 | 92.26 ± 1.24 | **82.05 ± 0.62** | −10.21 ± 0.73 (z −13.9) | 0.792 (0.861) | 202.94 ± 1.15 |
+| Piraeus | 194.66 / — | 142.1 (LSTM + SDF, multi-source) | 139.82 | 166.54 ± 1.93 | **133.58 ± 0.40** | −32.96 ± 0.91 (z −36.1) | 0.686 (—) | 326.57 ± 1.58 |
+| Norway | 108.36 / 108.4 | 108.4 (DR) | 106.61 | 101.44 ± 0.12 | **100.63 ± 0.51** | −0.81 ± 0.23 (z −3.4) | 0.929 (1.000) | 228.83 ± 1.41 |
 
 ² Lowest ADE anywhere in the EnvShip paper (v2: Table 3, §5.1, Table 5). The paper reports FDE only for DMA (210.3).
 
 ³ Deterministic EnvShip-PhysFuse in the authors' Hugging Face model card. It is not peer-reviewed, and we found it
 after our preregistration. <!-- §12.21 -->
 
-The memory FDE column is from §12.29. <!-- §12.29 -->
-
 **Findings:**
 - **Both preregistered criteria pass in all four sources** <!-- §12.21 -->:
   - E1: below the best published ADE, and a lower ratio to DR;
   - E2: memory beats our M0 with z < −3.
+- **On DMA, our M0 alone already beats every model in EnvShip Table 3** (81.97 vs 85.5); the memory adds a further
+  −13 m. <!-- T2 -->
 - **The memory also beats the model card's numbers,** by −12.5% / −15.5% / −4.5% / −5.6%.
 - **This claim is about deterministic single-trajectory ADE only.** The card's multimodal minADE@6 is a different
   metric (see §6.7).
@@ -233,8 +235,8 @@ All results in this section are on validation sets.
 
 <!-- §12.14, §12.24 -->
 
-**Table 6.** Validation, FDE (m), mean of 3 seeds. *(generated: `paper_tables.py` T6; best-lr column from
-`phase5_ft_lr_judge`)* <!-- §12.15, §12.24, §12.14 -->
+**Table 6.** Validation, FDE (m), mean of 3 seeds (`paper_tables.py` v0.4: memory and from scratch from T6,
+fine-tuning at the best of four learning rates from T6b). <!-- §12.15, §12.24, §12.14 -->
 
 | Region | N (days) | Memory | Fine-tuning (best lr) | From scratch | Memory − fine-tuning (95% vessel CI) |
 |---|---|---|---|---|---|
@@ -247,7 +249,7 @@ All results in this section are on validation sets.
 | | 7 | 393.6 | 586.4 | 586.7 | **−192.8 [−220.3, −168.1]** |
 | | 14 | 369.8 | 579.5 | 577.9 | −209.8 [−238.8, −184.6] |
 | nynj | 1 | 749.1 | 844.6 | 856.1 | −95.5 [−142.6, −55.3] |
-| | 3 | 677.6 | 836.9 | 838.7 | −159.4 **[TODO: CI from `judge_step4.json`]** |
+| | 3 | 677.6 | 836.9 | 838.7 | −159.3 [−218.3, −108.9] |
 | | 7 | 638.5 | 823.2 | 818.8 | **−184.7 [−245.6, −134.4]** |
 | | 14 | 608.3 | 805.7 | 801.7 | −197.4 [−258.4, −145.8] |
 
@@ -271,25 +273,27 @@ All results in this section are on validation sets.
 
 ### 6.4 Why it works: memory content and the gate (C4)
 
-**Table 5.** Validation ablations, FDE (m), mean of 3 seeds. *(generated: `paper_tables.py` T5)*
-<!-- §12.13, §12.15, §12.17, §12.18 -->
+**Table 5.** Validation ablations, FDE (m), mean of 3 seeds; in brackets the mean gate g on covered windows
+(`paper_tables.py` v0.4, T5). <!-- §12.13, §12.15, §12.17, §12.18 -->
 
 | Model | SoCal | Houston | nynj | miss |
 |---|---|---|---|---|
+| CV | 753.9 | 596.3 | 1060.0 | 841.6 |
 | M0 trained on SoCal | 579.5 | 469.0 | 821.6 | 628.8 |
 | M0 trained on the region | 579.5 | 432.8 | 709.6 | 560.6 |
-| Φ3 (land + habit) | 498.2 | 390.2 | 707.9 | 523.3 |
+| Φ3 (land + habit)⁴ | 498.2 | 390.2 | 707.9 | 523.3 |
 | knn_mean (G = 24 h) | 643.5 | 378.3 | 604.6 | 464.8 |
-| Memory, retrieval-feature gate (v0.3) | 510.5 | 310.9 | 563.9 | 388.2 |
-|   … with shuffled memory | 852.3 | 910.1 | 1169.8 | 1047.2 |
-| `agree` (past-agreement gate + 25% corruption) | 515.5 | 313.4 | 567.7 | 391.0 |
-|   … with shuffled memory | — | 492.0 | 836.5 | 651.1 |
+| Memory, retrieval-feature gate (v0.3) | 510.5 (0.51) | 310.9 (0.77) | 563.9 (0.60) | 388.2 (0.76) |
+|   … with shuffled memory | 852.3 (0.52) | 910.1 (0.70) | 1169.8 (0.52) | 1047.2 (0.67) |
+|   … with the gate off (g = 0) | 586.2 | 474.7 | 829.7 | 636.1 |
+| `agree` (past-agreement gate + 25% corruption) | 515.5 (0.47) | 313.4 (0.72) | 567.7 (0.55) | 391.0 (0.73) |
+|   … with shuffled memory | — | 492.0 (0.15) | 836.5 (0.07) | 651.1 (0.13) |
 |   … with the gate off (g = 0) | — | 472.0 | 830.9 | 634.4 |
 | Joint memory + land/habit physics (not adopted, §6.6) | **484.7** | 318.5 | 571.9 | 403.0 |
 | **Switch** (`agree` if covered, else Φ3) | 490.4 | **309.7** | **558.7** | **383.9** |
 
-The Φ3 row uses the seeds of §12.17–12.18. §12.13 lists slightly different Φ3 values (498.6 / 390.3 / 710.1 / 523.1).
-**[TODO]** Reconcile with `paper_tables.py`.
+⁴ As in the switch judge, on the seeds shared with `agree`. The validation ceiling file gives 498.6 / 390.3 / 710.1 /
+523.1 (≤ 2.2 m different), which changes no comparison. **[TODO]** state the exact reason.
 
 **Findings:**
 - **The gain comes from the content of the memory, not from capacity.**
@@ -407,10 +411,10 @@ The total for one vessel on CPU is about 1.2 ms, orders of magnitude below the A
 
 ## Remaining before this section is final
 
-- [ ] Replace the *(generated)* tables with `paper_tables.py` output, with ± std over seeds. Add T7 for the multimodal
-      results.
-- [ ] Reconcile the Φ3 validation values (§12.13 vs §12.17–12.18).
-- [ ] Add the nynj N = 3 CI from `judge_step4.json`.
+- [x] Tables 2, 4, 5, 6 and 7 checked against `paper_tables.py` v0.4.
+- [ ] Exact reason for the two Φ3 validation values (Table 5, footnote 4): the ceiling file averages every Φ3
+      checkpoint its glob matched, the switch judge only the seeds shared with `agree`.
+- [ ] Table 1 (data, `paper_tables.py` T1) belongs in Section 3, not yet drafted.
 - [ ] Check the EnvShip-side details of §4.1 (minute grid → 20 s interpolation cost, `minute_grid_interp_cost` in the
       result JSONs).
 - [ ] Figures F1–F6.
