@@ -292,8 +292,8 @@ fine-tuning at the best of four learning rates from T6b). <!-- §12.15, §12.24,
 | Joint memory + land/habit physics (not adopted, §6.6) | **484.7** | 318.5 | 571.9 | 403.0 |
 | **Switch** (`agree` if covered, else Φ3) | 490.4 | **309.7** | **558.7** | **383.9** |
 
-⁴ As in the switch judge, on the seeds shared with `agree`. The validation ceiling file gives 498.6 / 390.3 / 710.1 /
-523.1 (≤ 2.2 m different), which changes no comparison. **[TODO]** state the exact reason.
+⁴ Seeds 0–2, the seeds shared with `agree`, as in the switch. Φ3 was trained with seeds 0–5 in Phase 3; their mean
+is 498.6 / 390.3 / 710.1 / 523.1 (≤ 2.2 m different), which changes no comparison.
 
 **Findings:**
 - **The gain comes from the content of the memory, not from capacity.**
@@ -412,8 +412,8 @@ The total for one vessel on CPU is about 1.2 ms, orders of magnitude below the A
 ## Remaining before this section is final
 
 - [x] Tables 2, 4, 5, 6 and 7 checked against `paper_tables.py` v0.4.
-- [ ] Exact reason for the two Φ3 validation values (Table 5, footnote 4): the ceiling file averages every Φ3
-      checkpoint its glob matched, the switch judge only the seeds shared with `agree`.
+- [x] Two Φ3 validation values (Table 5, footnote 4): the ceiling file averages Φ3 seeds 0–5, the switch seeds 0–2
+      (`reports/phase3_rtx`, checked 2026-12-13).
 - [ ] Table 1 (data, `paper_tables.py` T1) belongs in Section 3, not yet drafted.
 - [ ] Check the EnvShip-side details of §4.1 (minute grid → 20 s interpolation cost, `minute_grid_interp_cost` in the
       result JSONs).

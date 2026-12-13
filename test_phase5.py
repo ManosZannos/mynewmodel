@@ -1360,6 +1360,68 @@ def test_paper_tables_lr_sweep_and_multimodal():
         shutil.rmtree(d, ignore_errors=True)
 
 
+def test_paper_figures_data_and_png():
+    """paper_figures: F3 relative gain = (agree − M0) / M0 on EnvShip (ADE) and switch − Φ3 / Φ3 on our regions (FDE,
+    primary set, clean flag by region); F4 keeps numeric N and takes the lowest fine-tuning FDE over the lr judges;
+    F6 pools g of covered headline windows over seeds, normal and shuffled. Each plot writes a PNG."""
+    import paper_figures as PF
+    import phase5_final as F5
+    d = Path(tempfile.mkdtemp())
+    try:
+        es, root, fin, ag = d / "es", d / "root", d / "fin", d / "ag"
+        for p in (es, root / "noaa" / "stageF_test", fin, ag):
+            p.mkdir(parents=True)
+        for k, (m, a) in enumerate(((100.0, 90.0), (100.0, 88.0))):
+            for model, v in (("m0", m), ("agree", a)):
+                (es / f"es_noaa_{model}_test_s{k}.json").write_text(json.dumps({"metrics": {"ADE": v}}), encoding="utf-8")
+        (root / "noaa" / "stageF_test" / "stageF_meta.json").write_text(json.dumps({"with_neighbour": 15, "queries": 100}),
+                                                                         encoding="utf-8")
+        rng = np.random.default_rng(0)
+        n, seeds = 200, [0, 1, 2]
+        df = pd.DataFrame({"window_id": np.arange(n), "mmsi": np.repeat(np.arange(20), 10), "tier_cv": "easy",
+                           "scene_group": "open", "vessel_cat": "cargo", "nonoverlap": 1, "seen_mmsi": 0, "fde_cv": 100.0})
+        for s in seeds:
+            df[f"n_nb_s{s}"], df[f"g_s{s}"] = np.where(np.arange(n) % 2, 2, 0), 0.5
+            for arm, base in (("agree", 50.0), ("final", 80.0), ("m0", 90.0), ("lstm", 95.0)):
+                df[f"fde_{arm}_s{s}"] = base + rng.normal(0, 1, n)
+        df = F5.add_switch(df, seeds)
+        df.to_parquet(fin / "final_hrd_x_vessel_test.parquet", index=False)
+        (fin / "final_hrd_x_vessel_test.json").write_text(json.dumps({"args": {"build": "dataset/hrd_x"}, "seeds": seeds}),
+                                                          encoding="utf-8")
+        f3 = PF.f3_data(str(es), str(root), str(fin))
+        e, o = f3.iloc[0], f3.iloc[1]
+        assert e["name"] == "noaa" and np.isclose(e["coverage"], 0.15) and np.isclose(e["gain_pct"], -11.0)
+        sw = np.mean([df[f"fde_switch_s{s}"].mean() for s in seeds])
+        fi = np.mean([df[f"fde_final_s{s}"].mean() for s in seeds])
+        assert o["name"] == "hrd" and bool(o["clean"]) and np.isclose(o["gain_pct"], 100 * (sw - fi) / fi, atol=1e-2)
+        b = PF.TRANSFER[0]
+        files = []
+        for lr, ft in (("1e-4", 440.0), ("1e-3", 437.0)):
+            f = d / ("base" if lr == "1e-4" else f"phase5_ft_lr{lr}") / "judge_step4.json"
+            f.parent.mkdir()
+            f.write_text(json.dumps({"regions": {b: {"n": 10, "ref": {"m0_region_all_days": 427.9}, "curve": {
+                "7": {"memory": 311.5, "finetune": ft, "scratch": 437.1}, "all": {"memory": 299.2}}}}}), encoding="utf-8")
+            files.append(str(f))
+        f4 = PF.f4_data(files[0], files)
+        assert len(f4) == 1 and f4.iloc[0]["N"] == 7 and f4.iloc[0]["finetune_best"] == 437.0
+        assert f4.iloc[0]["memory"] == 311.5 and f4.iloc[0]["m0_region_all_days"] == 427.9
+        for s in (0, 1):
+            for suf, g in (("", 0.7), ("_shufmem", 0.1)):
+                pd.DataFrame({"headline": [1, 1, 0, 1], "n_nb": [3, 0, 3, 5], "g": [g, 0.0, 0.9, g],
+                              "tier_cv": ["hard", "easy", "hard", "easy"]}).to_parquet(
+                    ag / f"m5a_{PF.S}_{b}_vessel_val_s{s}{suf}_windows.parquet", index=False)
+        f6 = PF.f6_data(str(ag), builds=(b,))
+        assert len(f6) == 8 and set(f6["memory"]) == {"normal", "shuffled"}
+        assert np.allclose(f6[f6["memory"] == "shuffled"]["g"], 0.1) and set(f6["tier"]) == {"hard", "easy"}
+        import matplotlib
+        matplotlib.use("Agg")
+        for plot, data, name in ((PF.plot_f3, f3, "f3"), (PF.plot_f4, f4, "f4"), (PF.plot_f6, f6, "f6")):
+            plot(data, d / f"{name}.png")
+            assert (d / f"{name}.png").stat().st_size > 1000
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def test_knn_eval_is_the_ceiling_knn_and_final_judge_reports_it():
     """phase5_ceiling.knn_eval gives exactly the ceiling's knn_mean and neighbour counts (shared code); with a
     fde_knn_mean column, phase5_final.judge_region adds knn_mean to every stratum and the descriptive
