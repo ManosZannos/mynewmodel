@@ -42,7 +42,7 @@ import phase5_agree as A
 VERSION = "phase5-frenet-v0.1.1"   # v0.1.1 (before any run): d0 = sign × distance to the path, as diag_transplant v0.2
 S = P5.S
 EASY_REL = 0.01                     # covered easy windows: this − agree ≤ +1% of agree there (spec §12.27, fixed)
-NAME = re.compile(r"^(m5[af])_([a-z]+_\d{4}-\d{2}_[0-9a-f]{8})_([a-z]+_\d{4}-\d{2}_[0-9a-f]{8})_vessel_val_s(\d)_windows\.parquet$")
+NAME = re.compile(r"^(m5[a-z]+)_([a-z]+_\d{4}-\d{2}_[0-9a-f]{8})_([a-z]+_\d{4}-\d{2}_[0-9a-f]{8})_vessel_val_s(\d)_windows\.parquet$")
 
 
 def frenet(body, past, ok, ratio, rel, dth, eps=1e-8):

@@ -1842,6 +1842,70 @@ def test_frenet_judge():
         shutil.rmtree(d, ignore_errors=True)
 
 
+def test_frenet_judge_reads_other_variants():
+    """The judge of phase5_frenet also reads other variants' windows (m5b_ of phase5_frenet_lf, spec §12.28); v0.1.1
+    matched only m5a / m5f and found no region."""
+    import phase5_frenet as PF
+    d = Path(tempfile.mkdtemp())
+    try:
+        name = "socal_2025-03_b19c45d7_houston_2025-03_7bfeb419_vessel_val"
+        for s in range(3):
+            for pre, fde in (("m5a", 100.0), ("m5b", 90.0)):
+                pd.DataFrame({"window_id": np.arange(20), "mmsi": np.arange(20) % 5, "tier_cv": "hard", "headline": 1,
+                              "fde": fde, "n_nb": 1}).to_parquet(d / f"{pre}_{name}_s{s}_windows.parquet")
+        r = PF.main(["--judge", str(d / "m5b_*_windows.parquet"), "--agree", str(d / "m5a_*_windows.parquet"), "--need", "1"])
+        assert r["regions"]["houston_2025-03_7bfeb419"]["mean"] == -10.0 and r["pass"]
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_torch_frenet_lf_candidates():
+    """phase5_frenet_lf (spec §12.28): the first k candidates are the agree transplant (body × speed ratio along
+    track), the last k phase5_frenet.frenet of the same neighbours; one more input (the frame flag) per candidate,
+    so hidden more parameters than phase5_frenet. End to end: tag m5b_, attention mass on F in [0, 1], and 0 with
+    g = 0 without neighbours."""
+    import torch
+    import phase5_frenet as PF
+    import phase5_frenet_lf as LF
+    import stageF_rel as SR
+    k, O, P = C.CFG["k"], LD.OBS, LD.PRED
+    rng = np.random.default_rng(0)
+    bank = {"body": np.cumsum(rng.normal(0, 50, (6, P, 2)) + [250, 0], 1),
+            "past": -np.cumsum(rng.normal(0, 50, (6, O, 2)) + [250, 0], 1)[:, ::-1].copy(), "past_ok": rng.random((6, O)) > 0.2}
+    arch = {"hidden": 16, "k": k, "memory_dir": "stageF", "corrupt": 0.25, "transplant": "L+F"}
+    m = LF.make_model(arch)
+    m.set_bank(bank)
+    b0 = PF.rel_start(k)
+    c = np.zeros((3, b0 + 3 * k), np.float32)
+    c[:, :k] = -1
+    c[:, :3] = rng.integers(0, 6, (3, 3))
+    c[:, k:k + 3] = rng.uniform(0.7, 1.4, (3, 3))
+    c[:, b0:b0 + 3] = rng.normal(0, 1, (3, 3))
+    c[:, b0 + k:b0 + k + 3] = rng.normal(0, 1, (3, 3))
+    c[:, b0 + 2 * k:b0 + 2 * k + 3] = rng.uniform(-0.3, 0.3, (3, 3))
+    ct = torch.from_numpy(c)
+    with torch.no_grad():
+        R = m.candidates(ct)
+        nb = ct[:, :k].long().clamp(min=0)
+        ratio = ct[:, k:2 * k]
+        body = m.bank[nb]
+        assert torch.allclose(R[:, :k], torch.stack([body[..., 0] * ratio[..., None], body[..., 1]], -1))
+        rel = torch.stack([ct[:, b0:b0 + k], ct[:, b0 + k:b0 + 2 * k]], -1)
+        want = PF.frenet(body, m.bank_past[nb], m.bank_ok[nb], ratio, rel, ct[:, b0 + 2 * k:b0 + 3 * k])
+        assert torch.allclose(R[:, k:], want)
+    d = Path(tempfile.mkdtemp())
+    try:
+        _train_build(d, pd.Timedelta(days=2))
+        SR.main([str(d)])
+        rf = PF.main(["--train_build", str(d), "--hidden", "16", "--epochs", "1", "--out_dir", str(d / "f")])
+        r = LF.main(["--train_build", str(d), "--hidden", "16", "--epochs", "1", "--out_dir", str(d / "b")])
+        assert r["tag"].startswith("m5b_") and r["versions"]["model"] == LF.VERSION and r["n_params"] == rf["n_params"] + 16
+        w = pd.read_parquet(d / "b" / f"{r['tag']}_windows.parquet")
+        assert w["att_F"].between(0, 1 + 1e-6).all() and (w.loc[w["n_nb"] == 0, ["att_F", "g"]] == 0).all().all()
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def test_torch_frenet_matches_transplant():
     """phase5_frenet.frenet (torch): the lane turn of test_diag_transplant_frames minute by minute (300 m/min, the
     member 200 m ahead turns at x = 1100 of the query frame: (300, 0), (600, 0), (900, 0), (1100, 100) … (1100, 1900));
