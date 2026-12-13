@@ -233,15 +233,15 @@ single day of data, the memory already outperforms an M0 trained on all days of 
 and 774.7 m in Houston, Mississippi Delta and New York–New Jersey. <!-- §12.14, §12.15 --> Fine-tuning is insensitive to
 the learning rate: at *N* = 7 the four rates differ by 2–7 m, against a gap of 125–193 m to the memory, so under-tuning
 does not explain the gap. <!-- §12.24 --> Fine-tuning and training from scratch are almost indistinguishable at every
-N.
+*N*.
 
 ![](../../reports/paper/figures/F4_data_quantity.png)
 
 Fig. 5. Validation FDE at 10 min against the number of days *N* of data from the new region: (a) Houston, (b) Mississippi
 Delta and (c) New York–New Jersey. Memory: the model trained on Southern California, with the *N* days as its memory and
-no training. Fine-tuning: the M0 trained on Southern California, fine-tuned on the same N days at the best of four
+no training. Fine-tuning: the M0 trained on Southern California, fine-tuned on the same *N* days at the best of four
 learning rates per region and *N*. From scratch: M0 trained on the *N* days. Dashed line: M0 trained on all days of the
-region. Mean of three seeds; *N* on a logarithmic axis. FDE, final displacement error; M0, backbone without memory.
+region. Mean of three seeds; *N* on a logarithmic axis. FDE, final displacement error; M0, backbone without memory; lr, learning rate.
 
 Table 5
 Validation FDE difference between the memory and the best fine-tuning, in m, with the 95% vessel bootstrap CI (mean of
@@ -259,7 +259,7 @@ Houston 1: 351.5/443.8/447.6, 3: 322.6/441.3/442.2, 7: 311.5/437.0/437.1, 14: 30
 miss 1: 504.5/608.2/614.8, 3: 435.3/598.8/600.0, 7: 393.6/586.4/586.7, 14: 369.8/579.5/577.9;
 nynj 1: 749.1/844.6/856.1, 3: 677.6/836.9/838.7, 7: 638.5/823.2/818.8, 14: 608.3/805.7/801.7. -->
 
-The gain of the memory grows with N through both coverage and the gain per covered window. From *N* = 1 to *N* = 14,
+The gain of the memory grows with *N* through both coverage and the gain per covered window. From *N* = 1 to *N* = 14,
 measured on covered windows with the earlier gate, coverage rises from 0.68 to 0.83 in Houston, from 0.63 to 0.85 in
 Mississippi Delta and from 0.45 to 0.73 in New York–New Jersey, and the gain per covered window from −177 to −201 m,
 from −229 to −336 m and from −351 to −422 m, respectively. <!-- §12.14 -->
