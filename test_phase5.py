@@ -1949,6 +1949,32 @@ def test_torch_frenet_matches_transplant():
         shutil.rmtree(d1, ignore_errors=True); shutil.rmtree(d2, ignore_errors=True)
 
 
+def test_multimodal_hypotheses_and_min_of_k():
+    """multimodal (spec §12.29). k-means orders centres by cluster size; anchors are memory futures per unit speed
+    (standing windows left out). Hypotheses: branch means of the neighbours (3 ending at (1000, 0), one at (0, 1000)),
+    largest first, then anchors, skipping one whose end is within 300 m of a chosen one; at most n_max. minX@1 is
+    H1; minX@K takes the first K − 1 hypotheses and never grows with K."""
+    import multimodal as MM
+    c, size = MM.kmeans(np.array([[0.0, 0], [0.1, 0], [0.2, 0], [10, 0]]), 2)
+    assert list(size) == [3, 1] and np.allclose(c[0], [0.1, 0]) and np.allclose(c[1], [10, 0])
+    P = 3
+    line = lambda end: np.linspace([0, 0], end, P + 1)[1:]                       # noqa: E731
+    body = np.stack([line([600, 0]), line([300, 0]), line([0, 300]), line([0, 0])])
+    an = MM.anchors(body, np.array([2.0, 1.0, 1.0, 0.0]), k=2)
+    assert an.shape == (2, P, 2) and np.allclose(an[0][-1], [300, 0]) and np.allclose(an[1][-1], [0, 300])
+    nbr = np.stack([line([1000, 0]), line([1010, 0]), line([990, 0]), line([0, 1000])])
+    anc = np.stack([line([1100, 0]), line([-1000, 0]), line([0, -1000])])
+    h = MM.hypotheses(nbr, anc, 5)
+    assert np.allclose(h[:, -1], [[1000, 0], [0, 1000], [-1000, 0], [0, -1000]])
+    assert len(MM.hypotheses(nbr, anc, 2)) == 2 and np.allclose(MM.hypotheses(np.zeros((0, P, 2)), anc, 5)[:, -1], anc[:, -1])
+    h1 = np.array([[10.0, 20.0], [5.0, 5.0]])
+    hyp = np.array([[15.0, 8.0, np.nan], [np.nan, np.nan, np.nan]])
+    assert np.array_equal(MM.min_of_k(h1, hyp, 1), h1)
+    assert np.array_equal(MM.min_of_k(h1, hyp, 2), [[10, 15], [5, 5]])
+    assert np.array_equal(MM.min_of_k(h1, hyp, 3), [[8, 8], [5, 5]])
+    assert all((MM.min_of_k(h1, hyp, k + 1) <= MM.min_of_k(h1, hyp, k)).all() for k in range(1, 4))
+
+
 def test_time_inference_bench_and_head():
     """time_inference: bench calls f warmup + reps times, syncs after each call, and returns the median of the timed
     calls only (a deterministic clock: warmup calls are not timed); head keeps the first n windows of every array."""
