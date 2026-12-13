@@ -9,7 +9,7 @@ multimodal.py — πολυτροπική έξοδος ως συμπλήρωμα 
   κλάδοι    καλυμμένα: οι γείτονες του stageF (μεταφορά L, διαμήκης × λόγο ταχύτητας, όπως το agree), άπληστη
             ομαδοποίηση των τελικών σημείων με ακτίνα BRANCH_M (diag_errors)· μέση τροχιά κάθε κλάδου, κατά μέγεθος.
   άγκυρες   K_ANCHORS σχήματα κίνησης: k-means (seed 0) στις μελλοντικές τροχιές της μνήμης (bank, πλαίσιο της πορείας)
-            διαιρεμένες με την ταχύτητα του πλοίου· κλιμακώνονται με την ταχύτητα του query· κατά μέγεθος συστάδας.
+            διαιρεμένες με την ταχύτητα του πλοίου, μόνο πλοία σε κίνηση (≥ 0.5 kn, όριο του stageD)· κλιμακώνονται με την ταχύτητα του query· κατά μέγεθος συστάδας.
   σειρά     H1, κλάδοι, άγκυρες· παραλείπεται υπόθεση με τελικό σημείο < BRANCH_M από ήδη επιλεγμένη (εκτός της H1,
             της οποίας η τροχιά δεν αποθηκεύτηκε). Χωρίς μνήμη (σύγκριση): H1 και άγκυρες μόνο.
   minX@K    ανά seed: min(σφάλμα H1, σφάλματα των K − 1 πρώτων υποθέσεων)· μέσος πάνω στα παράθυρα και τα seeds.
@@ -34,9 +34,10 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-VERSION = "multimodal-v0.1"
+VERSION = "multimodal-v0.2"   # v0.2: anchors only from moving memory windows (v0.1: speed > 0)
 K_ANCHORS = 6
 KS = (1, 3, 6)
+MOVING_M_MIN = 0.5 * 1852.0 / 60.0   # stageD_field DEFAULTS["moving_kn"] (0.5 kn, spec §8) in m/min
 S = "socal_2025-03_b19c45d7"
 SOURCES = ("dma", "noaa", "piraeus", "norway")
 BUILD = r"[a-z]+_\d{4}-\d{2}_[0-9a-f]{8}"
@@ -65,8 +66,10 @@ def kmeans(X, k, seed=0, iters=100):
 
 def anchors(body, speed, k=K_ANCHORS, seed=0, max_n=200_000):
     """(k, PRED, 2) motion shapes in minutes of travel: k-means of body / speed (course frame) of the memory windows
-    that move (speed > 0); at most max_n of them (fixed random subset, seed)."""
-    ok = np.asarray(speed) > 0
+    that move (speed >= MOVING_M_MIN, the stationary limit of stageD); at most max_n of them (fixed random subset,
+    seed). v0.1 kept every speed > 0: GPS jitter of near-stationary windows divided by a tiny speed gave outliers
+    of thousands of minutes of travel that took 5 of the 6 centres (spec §12.29)."""
+    ok = np.asarray(speed) >= MOVING_M_MIN
     X = (np.asarray(body, float)[ok] / np.asarray(speed, float)[ok, None, None]).reshape(int(ok.sum()), -1)
     if len(X) > max_n:
         X = X[np.random.default_rng(seed).choice(len(X), max_n, replace=False)]

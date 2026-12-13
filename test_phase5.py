@@ -1960,8 +1960,12 @@ def test_multimodal_hypotheses_and_min_of_k():
     P = 3
     line = lambda end: np.linspace([0, 0], end, P + 1)[1:]                       # noqa: E731
     body = np.stack([line([600, 0]), line([300, 0]), line([0, 300]), line([0, 0])])
-    an = MM.anchors(body, np.array([2.0, 1.0, 1.0, 0.0]), k=2)
-    assert an.shape == (2, P, 2) and np.allclose(an[0][-1], [300, 0]) and np.allclose(an[1][-1], [0, 300])
+    an = MM.anchors(body, np.array([40.0, 20.0, 20.0, 0.0]), k=2)
+    assert an.shape == (2, P, 2) and np.allclose(an[0][-1], [15, 0]) and np.allclose(an[1][-1], [0, 15])
+    # v0.2 regression: a near-stationary window (1 m/min, 3 km of jitter -> 3000 "minutes") is not a motion shape
+    slow = np.stack([*body[:3], line([0, -3000])])
+    an = MM.anchors(slow, np.array([40.0, 20.0, 20.0, 1.0]), k=2)
+    assert np.allclose(an[0][-1], [15, 0]) and np.allclose(an[1][-1], [0, 15])
     nbr = np.stack([line([1000, 0]), line([1010, 0]), line([990, 0]), line([0, 1000])])
     anc = np.stack([line([1100, 0]), line([-1000, 0]), line([0, -1000])])
     h = MM.hypotheses(nbr, anc, 5)
