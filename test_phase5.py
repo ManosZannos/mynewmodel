@@ -1705,6 +1705,21 @@ def test_diag_maneuvers_attractors_and_stopped_ctrv():
     assert r["hit"] == 1.0 and r["null"] < 0.8 and r["diff"][1] > 0
 
 
+def test_diag_maneuvers_attractors_need_an_opening():
+    """v0.4.1 (spec §12.25): open water with one land sector abeam to starboard is not an opening. v0.4 gave an
+    attractor at +90° (centre of the 15-sector free run) and marked the window active; now no attractor, inactive.
+    A free run of 4 sectors (90°) is open water too; one of 3 sectors between land is kept."""
+    import diag_maneuvers as DM
+    land = np.full((3, 16), 0.5)
+    land[0] = 0.0
+    land[0, 4] = 0.3
+    land[1, [0, 1, 2, 3]] = 0.0
+    land[2, [15, 0, 1]] = 0.0
+    att, active = DM.attractors(land)
+    assert list(active) == [False, False, True]
+    assert np.isnan(att[:2]).all() and np.allclose(att[2][0], 0.0)
+
+
 def test_time_inference_bench_and_head():
     """time_inference: bench calls f warmup + reps times, syncs after each call, and returns the median of the timed
     calls only (a deterministic clock: warmup calls are not timed); head keeps the first n windows of every array."""

@@ -16,6 +16,8 @@ v0.4 (spec §12.25 βήμα 2, μόνο οι περιοχές μας): Z2, γε�
 ομάδων τομέων με τοπικά μέγιστη ελεύθερη απόσταση). 2α: η τελική πορεία των στροφών ≥ 45° πέφτει σε ±15° από ελκυστή
 πιο συχνά από ελκυστές άλλων παραθύρων; 2β: CTRV που σταματά στον πλησιέστερο ελκυστή προς την κατεύθυνση του ω,
 έναντι CTRV και Φ3. Βήμα 3: συναντήσεις COLREGs (vt / vd) στα ακάλυπτα δύσκολα, περιγραφικά.
+v0.4.1 (πριν από κάθε μέτρηση): ελκυστής μόνο από ομάδα έως MAX_RUN = 3 τομείς (άνοιγμα, όχι κέντρο ανοιχτού νερού),
+ενεργό = υπάρχει ελκυστής· 2β ανά tier μόνο στα ακάλυπτα (στα καλυμμένα το μοντέλο είναι ο διακόπτης).
 
     python diag_maneuvers.py            # → reports/diag/diag_maneuvers.json
 """
@@ -31,7 +33,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-VERSION = "diag-maneuvers-v0.4"   # v0.4: geometric attractors (Z2), CTRV stopped at an attractor, COLREG encounters; v0.3: CTRV vs model, precursor base rate over all val; v0.2: precursor over the last 4 available past points (v0.1: last 4 grid points, ~all unavailable in our causal loader)
+VERSION = "diag-maneuvers-v0.4.1"   # v0.4.1: attractors only from runs of <= MAX_RUN sectors (an opening, not the centre of open water), active = some attractor, 2β by tier on uncovered windows only; v0.4: geometric attractors (Z2), CTRV stopped at an attractor, COLREG encounters; v0.3: CTRV vs model, precursor base rate over all val; v0.2: precursor over the last 4 available past points (v0.1: last 4 grid points, ~all unavailable in our causal loader)
 KN = 1852.0 / 60.0                       # 1 kn in m/min
 STILL = 10.0                             # m per minute: below this a segment has no direction
 TURN_BINS, TURN_LAB = [0, 15, 45, 90, 180.001], ["<15", "15-45", "45-90", ">=90"]
@@ -40,6 +42,7 @@ SOURCES = ("dma", "noaa", "piraeus", "norway")
 COLS = ("turn", "speed_change", "slow", "precursor", "maneuver")
 K_SECT = 16                              # stage D sectors: 0 = course, clockwise, 22.5° each
 HIT_DEG = 15.0                           # terminal course within this of an attractor (spec §12.25, fixed)
+MAX_RUN = 3                              # widest run (sectors, 67.5°) that counts as an opening (spec §12.25, v0.4.1)
 N_PERM = 20
 ENC_SECT, ENC_VT, ENC_VD = range(0, 6), 0.4, 1 - 1852.0 / 5000.0   # ahead to 112.5° starboard, TCPA < 12 min, DCPA < 1 nm
 
@@ -63,24 +66,25 @@ def _wrap(a):
 
 def attractors(land):
     """land (n, K): stage D land_kk (0 = nothing within reach). Free f = 1 − land; attractors = centres of the
-    circular runs of equal f that are higher than both neighbouring values, as angles (deg) in the course frame
-    (+x = course, +y = left; sector k clockwise → −k · 360 / K). Returns (n, K) NaN-padded angles and the active
-    mask (some land and not all f equal)."""
+    circular runs of equal f, at most MAX_RUN sectors wide, that are higher than both neighbouring values, as angles
+    (deg) in the course frame (+x = course, +y = left; sector k clockwise → −k · 360 / K). A wider run is open water
+    with land on one side, whose centre is no opening (v0.4.1: one land sector abeam gave an attractor at 90° on the
+    other side). Returns (n, K) NaN-padded angles and the active mask (some attractor)."""
     f = 1.0 - np.asarray(land, float)
     n, K = f.shape
-    active = (f < 1).any(1) & ~(f == f[:, :1]).all(1)
+    cand = (f < 1).any(1) & ~(f == f[:, :1]).all(1)
     out = np.full((n, K), np.nan)
-    for i in np.flatnonzero(active):
+    for i in np.flatnonzero(cand):
         s = int(np.flatnonzero(f[i] != np.roll(f[i], 1))[0])         # a run starts here
         g = np.roll(f[i], -s)
         starts = np.flatnonzero(np.r_[True, g[1:] != g[:-1]])
         ends = np.r_[starts[1:], K] - 1
         c = 0
         for a, b in zip(starts, ends):
-            if g[a] > g[a - 1] and g[a] > g[(b + 1) % K]:
+            if b - a + 1 <= MAX_RUN and g[a] > g[a - 1] and g[a] > g[(b + 1) % K]:
                 out[i, c] = _wrap(-(360.0 / K) * ((a + b) / 2 + s))
                 c += 1
-    return out, active
+    return out, np.isfinite(out).any(1)
 
 
 def terminal_course(body):
@@ -287,7 +291,8 @@ def ours(a):
         d["ctrv_err"] = np.linalg.norm(cp[:, -1] - q["body"][:, -1], axis=1)
         d["err"], d["cv"], d["scene"] = df["fde_final"].to_numpy(), df["fde_cv"].to_numpy(), df["scene_group"].astype(str).to_numpy()
         d["mmsi"] = df["mmsi"].to_numpy()
-        keep = ((df["covered"] == "no") & (df["tier_cv"].astype(str) == "hard")).to_numpy()
+        unc = (df["covered"] == "no").to_numpy()            # covered windows use the switch, not Φ3 (v0.4.1)
+        keep = unc & (df["tier_cv"].astype(str) == "hard").to_numpy()
         tgt = np.where(active & (d["precursor"] == "yes").to_numpy(), attractor_target(q["past"], q["past_ok"], att), np.nan)
         rp = ctrv(q["past"], q["past_ok"], q["body"].shape[1], tgt)
         d["rule_err"] = np.where(np.isfinite(tgt), np.linalg.norm(rp[:, -1] - q["body"][:, -1], axis=1), np.nan)
@@ -298,7 +303,7 @@ def ours(a):
                "active_mass": round(float(d.loc[keep, "err"][active[keep]].sum() / d.loc[keep, "err"].sum()), 4),
                "info": attractor_info(psi[t45], att[t45], d["mmsi"].to_numpy()[t45]),
                "rule": rule_compare(d, keep),
-               "rule_by_tier": {t: rule_compare(d, (d["tier"] == t).to_numpy()) for t in sorted(d["tier"].unique())}}
+               "rule_by_tier": {t: rule_compare(d, (d["tier"] == t).to_numpy() & unc) for t in sorted(d["tier"].unique())}}
         ek = enc[keep]
         colreg = {"share": round(float(ek.mean()), 4),
                   "mass": round(float(d.loc[keep, "err"][ek].sum() / d.loc[keep, "err"].sum()), 4),
@@ -366,7 +371,7 @@ def show(name, r):
         g, c = r["geometry"], r["colreg"]
         print(f"  Z2: ενεργό {g['active_share']:.0%} των παραθύρων, {g['active_mass']:.0%} της μάζας | 2α (στροφές ≥ 45°): {g['info']}")
         print(f"  2β κανόνας (ακάλυπτα hard): {g['rule']}")
-        print("  2β ανά tier (όλο το val): " + " | ".join(f"{t} n={x['n']:,}/{x['of']:,} −Φ3 {x.get('minus_model')}"
+        print("  2β ανά tier (ακάλυπτα): " + " | ".join(f"{t} n={x['n']:,}/{x['of']:,} −Φ3 {x.get('minus_model')}"
                                                        for t, x in g["rule_by_tier"].items()))
         print(f"  COLREGs: {c}")
     print("  συχνότητα πρόδρομης (όλο το val): " + " | ".join(
