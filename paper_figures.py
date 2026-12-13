@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 paper_figures.py — σχήματα του paper από τα αρχεία αποτελεσμάτων (docs/paper_blueprint.md §4), PNG. Κανένα νούμερο με
-το χέρι. Τα F1 (διάγραμμα), F2 (χάρτης) και F5 (παραδείγματα τροχιών, θέλουν προβλέψεις) δεν είναι εδώ.
+το χέρι. Μέσα στην εικόνα μόνο άξονες, υπόμνημα και γράμματα πάνελ· οι λεζάντες είναι στο docs/paper/results.md. Τα F1 (διάγραμμα), F2 (χάρτης) και F5 (παραδείγματα τροχιών, θέλουν προβλέψεις) δεν είναι εδώ.
 
   F3  κέρδος έναντι κάλυψης μνήμης (περιγραφικό): EnvShip μνήμη − M0 (% ADE), δικές μας περιοχές διακόπτης − Φ3 (% FDE)
   F4  ποσότητα δεδομένων (val): μνήμη / fine-tuning στο καλύτερο lr / από την αρχή ανά N, Houston / miss / nynj
@@ -22,7 +22,7 @@ import pandas as pd
 import paper_tables as PT
 import phase5_final as F5
 
-VERSION = "paper-figures-v0.1"
+VERSION = "paper-figures-v0.2"   # v0.2: no titles or notes inside the figures (captions go in the text), panels (a), (b), …
 S = PT.BUILDS[1]                                  # SoCal (training)
 CLEAN = ("sf", "hrd", "fla", "pnw", "sf 2025-12")  # clean tests (spec §12.21, §12.22)
 TRANSFER = ("houston_2025-03_7bfeb419", "nynj_2025-03_e1f297e0", "miss_2025-03_84fad9f6")
@@ -92,6 +92,11 @@ def f6_data(agree_dir, builds=TRANSFER, seeds=(0, 1, 2)):
 
 
 # ---------------------------------------------------------------------------
+def _panel(ax, k):
+    """Panel letter only; what each panel shows is written in the caption (docs/paper/results.md)."""
+    ax.set_title(f"({chr(ord('a') + k)})", color=INK, fontsize=10, loc="left")
+
+
 def _style(ax):
     ax.grid(axis="y", color=GRID, linewidth=0.8)
     ax.set_axisbelow(True)
@@ -105,8 +110,8 @@ def _style(ax):
 def plot_f3(d, path):
     import matplotlib.pyplot as plt
     fig, axes = plt.subplots(1, 2, figsize=(10, 4), dpi=200)
-    for ax, (key, title, ylab) in zip(axes, (("EnvShip", "EnvShip Track A, test", "memory − M0 (% of M0 ADE)"),
-                                             ("ours", "Our regions, test", "switch − Φ3 (% of Φ3 FDE)"))):
+    for k, (ax, (key, ylab)) in enumerate(zip(axes, (("EnvShip", "memory − M0 (% of M0 ADE)"),
+                                                    ("ours", "switch − Φ3 (% of Φ3 FDE)")))):
         p = d[d["data"] == key]
         for clean, face in ((True, C1), (False, "white")):
             q = p[p["clean"] == clean]
@@ -118,14 +123,14 @@ def plot_f3(d, path):
         ax.axhline(0, color=INK2, linewidth=0.8)
         ax.set_xlabel("memory coverage of the test windows (%)", color=INK, fontsize=9)
         ax.set_ylabel(ylab, color=INK, fontsize=9)
-        ax.set_title(title, color=INK, fontsize=10, loc="left")
+        ax.margins(y=0.12)
+        _panel(ax, k)
         _style(ax)
     axes[1].legend(frameon=False, fontsize=8, loc="lower left")
-    fig.text(0.01, 0.01, "Descriptive: different metrics and baselines per panel; no relation is claimed.",
-             fontsize=7, color=INK2)
-    fig.tight_layout(rect=(0, 0.03, 1, 1))
+    fig.tight_layout()
     fig.savefig(path)
     plt.close(fig)
+    return fig
 
 
 def plot_f4(d, path):
@@ -133,7 +138,7 @@ def plot_f4(d, path):
     regs = list(dict.fromkeys(d["region"]))
     fig, axes = plt.subplots(1, len(regs), figsize=(4 * len(regs), 3.8), dpi=200, sharex=True)
     axes = np.atleast_1d(axes)
-    for ax, reg in zip(axes, regs):
+    for k, (ax, reg) in enumerate(zip(axes, regs)):
         p = d[d["region"] == reg]
         for col, color, label in (("memory", C1, "memory (no training)"), ("finetune_best", C2, "fine-tuning, best lr"),
                                   ("scratch", C3, "from scratch")):
@@ -145,14 +150,15 @@ def plot_f4(d, path):
         ax.set_xticklabels([str(n) for n in sorted(p["N"].unique())])
         ax.minorticks_off()
         ax.set_xlabel("days of data from the new region (N)", color=INK, fontsize=9)
-        ax.set_title(reg, color=INK, fontsize=10, loc="left")
+        _panel(ax, k)
         _style(ax)
-    axes[0].set_ylabel("FDE at 10 min, validation (m)", color=INK, fontsize=9)
+    axes[0].set_ylabel("FDE at 10 min (m)", color=INK, fontsize=9)
     h, lab = axes[0].get_legend_handles_labels()
     fig.legend(h, lab, frameon=False, fontsize=8, loc="upper center", ncol=4)
     fig.tight_layout(rect=(0, 0, 1, 0.92))
     fig.savefig(path)
     plt.close(fig)
+    return fig
 
 
 def plot_f6(d, path):
@@ -160,7 +166,7 @@ def plot_f6(d, path):
     regs = list(dict.fromkeys(d["region"]))
     fig, axes = plt.subplots(1, len(regs), figsize=(4 * len(regs), 3.6), dpi=200, sharey=True)
     axes = np.atleast_1d(axes)
-    for ax, reg in zip(axes, regs):
+    for j, (ax, reg) in enumerate(zip(axes, regs)):
         p = d[d["region"] == reg]
         for k, (mem, color) in enumerate((("normal", C1), ("shuffled", C2))):
             data = [p[(p["memory"] == mem) & (p["tier"] == t)]["g"].to_numpy() for t in TIERS]
@@ -174,14 +180,15 @@ def plot_f6(d, path):
         ax.set_xticks(range(len(TIERS)))
         ax.set_xticklabels(TIERS)
         ax.set_ylim(0, 1)
-        ax.set_title(reg, color=INK, fontsize=10, loc="left")
+        _panel(ax, j)
         _style(ax)
-    axes[0].set_ylabel("gate g, covered windows (validation)", color=INK, fontsize=9)
+    axes[0].set_ylabel("gate g", color=INK, fontsize=9)
     h, lab = axes[0].get_legend_handles_labels()
     fig.legend(h, lab, frameon=False, fontsize=8, loc="upper center", ncol=2)
     fig.tight_layout(rect=(0, 0, 1, 0.92))
     fig.savefig(path)
     plt.close(fig)
+    return fig
 
 
 def main(argv=None):

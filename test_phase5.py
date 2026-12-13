@@ -1363,7 +1363,8 @@ def test_paper_tables_lr_sweep_and_multimodal():
 def test_paper_figures_data_and_png():
     """paper_figures: F3 relative gain = (agree − M0) / M0 on EnvShip (ADE) and switch − Φ3 / Φ3 on our regions (FDE,
     primary set, clean flag by region); F4 keeps numeric N and takes the lowest fine-tuning FDE over the lr judges;
-    F6 pools g of covered headline windows over seeds, normal and shuffled. Each plot writes a PNG."""
+    F6 pools g of covered headline windows over seeds, normal and shuffled. Each plot writes a PNG with panel letters
+    only (v0.2: no titles or notes inside the figure; captions are in docs/paper/results.md)."""
     import paper_figures as PF
     import phase5_final as F5
     d = Path(tempfile.mkdtemp())
@@ -1416,8 +1417,12 @@ def test_paper_figures_data_and_png():
         import matplotlib
         matplotlib.use("Agg")
         for plot, data, name in ((PF.plot_f3, f3, "f3"), (PF.plot_f4, f4, "f4"), (PF.plot_f6, f6, "f6")):
-            plot(data, d / f"{name}.png")
+            fig = plot(data, d / f"{name}.png")
             assert (d / f"{name}.png").stat().st_size > 1000
+            # v0.2: captions live in the text; inside the figure only panel letters, no figure-level text
+            assert not fig.texts and not fig._suptitle
+            assert [ax.get_title(loc="left") for ax in fig.axes] == [f"({c})" for c in "abc"[:len(fig.axes)]]
+            assert all(not ax.get_title() and not ax.get_title(loc="right") for ax in fig.axes)
     finally:
         shutil.rmtree(d, ignore_errors=True)
 

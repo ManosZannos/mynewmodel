@@ -220,7 +220,15 @@ We lose slightly only on easy windows (to DR, by 0.5 m) and on the 15 harbour wi
 coverage: Piraeus has 80% coverage and the largest gain, Norway 7% and the smallest. With four points we do not claim
 a relation between the two. <!-- §12.21, §12.29 -->
 
-**[TODO]** F3 (gain vs coverage, descriptive).
+Figure 3 shows that larger coverage tends to go with a larger gain: Norway 7% coverage, −0.8%; Piraeus 80%, −19.8%;
+Houston 83%, −26.6%. SoCal, the training region, is the exception at −1.4% with 46% coverage.
+
+> **Caption, Figure 3** (`F3_gain_vs_coverage.png`, `paper_figures.py` v0.2). Relative gain of the memory against the
+> share of test windows with at least one retrieved neighbour (memory coverage). (a) EnvShip Track A, test, four
+> sources: memory model − M0, as % of the M0 ADE, mean of 5 seeds. (b) Our regions, test: coverage switch − Φ3, as % of
+> the Φ3 FDE at 10 min, mean of 3 seeds; filled markers are clean test sets, open markers test sets used in earlier
+> phases. Descriptive only: the panels use different metrics and baselines, and no relation between coverage and gain
+> is claimed.
 
 ### 6.3 How much data a new region needs: memory vs fine-tuning (C2)
 
@@ -269,7 +277,13 @@ fine-tuning at the best of four learning rates from T6b). <!-- §12.15, §12.24,
 
   <!-- §12.14 -->
 
-**[TODO]** F4 (data-quantity curves, three panels).
+Figure 4 shows the curves of Table 6. Fine-tuning and training from scratch are almost indistinguishable at every N.
+
+> **Caption, Figure 4** (`F4_data_quantity.png`). Validation FDE at 10 min against the number of days N of data from
+> the new region, on the windows of the last 7 days of March 2025: (a) Houston, (b) miss, (c) nynj. Memory: the model
+> trained on SoCal, with the N days as its memory and no training. Fine-tuning: the SoCal M0 fine-tuned on the same N
+> days, at the best of four learning rates per region and N. From scratch: M0 trained on the N days. Dashed line: M0
+> trained on all days of the region. Mean of 3 seeds; N on a logarithmic axis.
 
 ### 6.4 Why it works: memory content and the gate (C4)
 
@@ -316,7 +330,21 @@ is 498.6 / 390.3 / 710.1 / 523.1 (≤ 2.2 m different), which changes no compari
   - The idea of a learned selector over historical context is not new (Xu & Qin). Our difference is retrieved
     snapshots and an explicit check of past agreement. <!-- §13 -->
 
-**[TODO]** F6 (distribution of g, normal vs shuffled memory, per tier).
+Figure 6 shows the gate g on covered windows in the three transfer regions. <!-- reports/paper_figures.log -->
+- **With a shuffled memory the gate closes almost completely:** the median g is ≤ 0.03 in every tier and region. The
+  means in Table 5 (0.07–0.15) come from a small tail of windows.
+- **With the correct memory, g rises with difficulty:**
+  - median g on easy windows: 0.76 / 0.71 / 0.13 (Houston / miss / nynj);
+  - on hard windows: 0.97 / 0.94 / 0.87.
+
+  On easy windows, where CV is already good, the model relies more on the physics branch, especially in nynj, where
+  memory coverage is lower.
+
+> **Caption, Figure 6** (`F6_gate_shuffled.png`). Gate g of the `agree` model on covered validation windows, by
+> difficulty tier, with the correct memory of the region and with a shuffled memory (each window receives the
+> neighbours of another random window): (a) Houston, (b) nynj, (c) miss. Boxes span the interquartile range, the line
+> is the median, whiskers 1.5 × IQR; outliers not shown. Seeds 0–2 pooled. The model was trained on SoCal and is
+> evaluated without retraining.
 
 ### 6.5 Where the model loses
 
@@ -417,5 +445,6 @@ The total for one vessel on CPU is about 1.2 ms, orders of magnitude below the A
 - [ ] Table 1 (data, `paper_tables.py` T1) belongs in Section 3, not yet drafted.
 - [ ] Check the EnvShip-side details of §4.1 (minute grid → 20 s interpolation cost, `minute_grid_interp_cost` in the
       result JSONs).
-- [ ] Figures F1–F6.
+- [x] Figures F3, F4, F6 (`paper_figures.py` v0.1, 2026-12-13).
+- [ ] Figures F1 (architecture), F2 (map), F5 (example trajectories: needs stored predictions, GPU inference).
 - [ ] Rerun the literature search for EnvShip results before submission (§12.21).
