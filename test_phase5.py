@@ -1391,6 +1391,60 @@ def test_paper_tables_t1_stage_a_counts():
         shutil.rmtree(d, ignore_errors=True)
 
 
+def test_paper_map_memory_positions():
+    """paper_map v0.1 (Fig. 1): memory = train windows without the early-stopping vessels, positioned at the grid row of
+    t0 (row0 + OBS − 1) in the (mmsi, t) order of loader.load_rows, count checked against stage F; density in windows
+    per km²; PNG ≥ 7480 px at 1000 dpi, text only panel letters, region names and axes. Fails before: no paper_map."""
+    import baselines as BL
+    import paper_map as PM
+    d = Path(tempfile.mkdtemp())
+    try:
+        b = d / "sf_x"
+        (b / "stageB").mkdir(parents=True)
+        (b / "stageF").mkdir()
+        t0 = pd.Timestamp("2025-03-01", tz="UTC")
+        tr, es, va = 200000002, 200000019, 200000001          # _hash01: es < 0.1 ≤ tr, va
+        assert BL._hash01([es])[0] < 0.1 <= BL._hash01([tr])[0]
+        L = LD.OBS + LD.PRED
+
+        def rows(m, lat0):
+            return pd.DataFrame({"mmsi": m, "t": t0 + pd.to_timedelta(np.arange(L), "min"),
+                                 "lat": lat0 + 0.001 * np.arange(L), "lon": -122.0 + np.zeros(L)})
+        # day files not in (mmsi, t) order: the loader sorts, so row0 refers to the sorted rows
+        pd.concat([rows(tr, 37.0), rows(va, 39.0)]).to_parquet(b / "day_2025-03-01.parquet", index=False)
+        rows(es, 38.0).to_parquet(b / "day_2025-03-02.parquet", index=False)
+        w = pd.DataFrame({"window_id": [0, 1, 2], "mmsi": [va, tr, es], "row0": [0, L, 2 * L]})
+        w.to_parquet(b / "stageB" / "windows.parquet", index=False)
+        pd.DataFrame({"window_id": [0, 1, 2], "split": ["val", "train", "train"]}).to_parquet(
+            b / "stageB" / "targets_vessel.parquet", index=False)
+        box = {"lat_min": 35.5, "lat_max": 40.5, "lon_min": -125.0, "lon_max": -120.0}
+        (b / "build_meta.json").write_text(json.dumps({"config": {"region": box}}), encoding="utf-8")
+        (b / "stageF" / "stageF_meta.json").write_text(json.dumps({"funnel": {"memory": 1}}), encoding="utf-8")
+        lat, lon = PM.memory_positions(b)
+        assert len(lat) == 1 and np.isclose(lat[0], 37.0 + 0.001 * (LD.OBS - 1)) and np.isclose(lon[0], -122.0)
+        (b / "stageF" / "stageF_meta.json").write_text(json.dumps({"funnel": {"memory": 2}}), encoding="utf-8")
+        try:
+            PM.memory_positions(b)
+            raise RuntimeError("count mismatch not detected")
+        except AssertionError:
+            pass
+        ex, ey, dens = PM.density(np.array([37.0, 37.001]), np.array([-122.0, -122.0]), box)
+        assert dens.shape == (len(ey) - 1, len(ex) - 1) and (dens > 0).sum() == 1
+        assert np.isclose(dens.max(), 2 / ((0.01 * 111.32) ** 2 * np.cos(np.radians(37.005))))
+        import matplotlib
+        matplotlib.use("Agg")
+        from PIL import Image
+        regions = {c: {"box": box, "edges": (ex, ey), "density": dens} for c in ("sf", "hrd")}
+        fig = PM.plot_map(regions, d / "map.png")
+        with Image.open(d / "map.png") as im:
+            assert im.width >= 7480 and round(im.info["dpi"][0]) >= 1000
+        assert not fig.texts and not fig._suptitle
+        assert {t.get_text() for t in fig.axes[0].texts} == {PM.LABELS[c][4] for c in regions}
+        assert [a.get_title(loc="left") for a in fig.axes[:3]] == ["(a)", "(b)", "(c)"]
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def test_paper_figures_data_and_png():
     """paper_figures: F3 relative gain = (agree − M0) / M0 on EnvShip (ADE) and switch − Φ3 / Φ3 on our regions (FDE,
     primary set, clean flag by region); F4 keeps numeric N and takes the lowest fine-tuning FDE over the lr judges;

@@ -21,7 +21,10 @@ Guide for Authors requirements outside this section (docs/papers/oe_guide.txt):
   manuscript preparation process"; if generative AI was used to create images, disclose it in each caption as well;
   research data, Option C: deposit the data in a repository and link it, or state why it cannot be shared.
 Decisions (2026-12-13), following the published OE papers in docs/papers:
-  data statement "Data will be made available on request." (as Ocean and Coastal Management 276, 108160);
+  data statement: "The AIS data analysed in this study are publicly available at
+  https://hub.marinecadastre.gov/pages/vesseltraffic (Marine Cadastre, 2025). Other data will be made available on
+  request." (raw-data source as in papers that use MarineCadastre data; "on request" as Ocean and Coastal Management
+  276, 108160);
   no negative-results section (none of the OE papers has one; limitations go in the Conclusion);
   computational cost in Appendix A, Table A.1 (as RIST-Net, Ocean Eng. 367, 127938);
   length: published OE papers in docs/papers have 16–24 pages, 9–13 tables, 11–17 figures;
@@ -32,8 +35,8 @@ Decisions (2026-12-13), following the published OE papers in docs/papers:
 
 ### 3.1 AIS data and study areas
 
-We use the AIS data of the US coast published by NOAA MarineCadastre as daily files. <!-- §2; TODO: reference for
-MarineCadastre AIS 2025 --> Each study area is a 5° × 5° box (Table 1, Fig. 1). The main month is March 2025. Southern
+We use the AIS data of the US coast published as daily files by Marine Cadastre (2025), a joint initiative of the
+Bureau of Ocean Energy Management (BOEM) and the National Oceanic and Atmospheric Administration (NOAA). <!-- §2 --> Each study area is a 5° × 5° box (Table 1, Fig. 1). The main month is March 2025. Southern
 California is the training region. Houston, New York–New Jersey and Mississippi Delta served as development regions
 for transfer, and San Francisco, Hampton Roads, South Florida and Pacific Northwest are clean test regions that were
 built only after the model was frozen. To test robustness across seasons, San Francisco is also built for December
@@ -43,7 +46,14 @@ to give one region with medium and one with high exposure to the coastline. <!--
 in its box extended by a 10 km margin, so that vessels near the border keep their surroundings, but only vessels inside
 the box are prediction targets. <!-- §3 -->
 
-<!-- TODO: Fig. 1, map of the study areas with memory density (F2). -->
+![](../../reports/paper/figures/F2_map.png)
+
+Fig. 1. Study areas and density of the memory. (a) The eight 5° × 5° study areas; memory density in (b) Southern
+California, (c) Houston, (d) New York–New Jersey, (e) Mississippi Delta, (f) San Francisco, (g) Hampton Roads, (h) South
+Florida, and (i) Pacific Northwest, as memory windows per km² on cells of 0.01° (logarithmic scale), with each window
+placed at the end of its observation. The memory of a region is its training split without the vessels used for early
+stopping (Table 1). Land: OpenStreetMap land polygons (OpenStreetMap contributors, 2026). <!-- paper_map v0.1;
+TODO: check against the real figure (labels, empty cells, density range) -->
 
 ### 3.2 Preprocessing
 
@@ -64,9 +74,9 @@ gap longer than 180 s. SOG is interpolated linearly when the two reports differ 
 otherwise taken from the nearest report, and COG is treated as invalid below 0.5 kn (0.26 m/s). <!-- §3, A7–A12 -->
 For each grid point we store the time to the next report used for it, so that every input can be restricted to the
 reports available at the end of the observation window. <!-- §3, stageA-v3.4; §12.6 --> Land and coastline
-features come from OpenStreetMap land polygons minus water polygons; a window with any point deeper than 25 m inside
-land is removed, since such points are errors (trailers, ramps or gaps in the map). <!-- §5, §4.2β; TODO: OSM
-reference and snapshot dates (2026-10-29, 2026-12-01, 2026-12-09) --> Table 1 gives the numbers of reports at each
+features come from OpenStreetMap land polygons minus the water polygons of the Geofabrik regional extracts (OpenStreetMap contributors, 2026; Geofabrik, 2026); a window with any point deeper than 25 m inside
+land is removed, since such points are errors (trailers, ramps or gaps in the map). <!-- §5, §4.2β; snapshots
+2026-10-29, 2026-12-01 and 2026-12-09; data © OpenStreetMap contributors, ODbL 1.0 --> Table 1 gives the numbers of reports at each
 stage; in every region the numbers close, that is, the input equals the output plus every documented removal.
 Cleaning removes 0.4–2.2% of the reports in the area. The resampled grid has more points than there are reports,
 because moving vessels report about every 70 s (median) and the grid step is 60 s. <!-- T1; §2 -->
@@ -108,9 +118,9 @@ pnw 399,861; sf Dec 30,694. -->
 
 ### 3.4 EnvShip Track A
 
-For comparison with published results we use Track A of the EnvShip benchmark, which provides short-term windows of
-30 past and 30 future points at 20 s intervals from four sources: DMA (Danish waters, September 2025), NOAA (US waters,
-March 2025), Piraeus and Norway. <!-- §12.16, §12.21; TODO: EnvShip reference; Piraeus and Norway periods --> We use
+For comparison with published results we use Track A of the EnvShip benchmark (Ma et al., 2026), which provides
+short-term windows of 30 past and 30 future points at 20 s intervals from four sources: DMA (Danish waters, September
+2025), NOAA (US waters, March 2025), Piraeus (2019) and Norway (August–September 2025). <!-- §12.16, §12.21 --> We use
 the benchmark's splits, which assign vessels by an MD5 hash of the MMSI, and its metrics. The training, validation and
 test splits hold 120,000, 15,000 and 15,000 windows for DMA and 48,000, 6,000 and 6,000 for each of the other sources;
 the training splits come from 3,307, 2,727, 1,447 and 554 vessels and the test splits from 341, 335, 162 and 65
@@ -258,38 +268,40 @@ month. A fresh memory is better on average (the stale one is worse by 33.4 ± 1.
 vessels: the vessel CI of that difference, [−26.9, 120.1], includes zero. <!-- §12.22 --> In the training region the
 gain is small (Southern California, −7.2 m, *z* = −3.4). <!-- §12.21 -->
 
-<!-- TODO: Fig. 1 (map of the regions with memory density, Section 3) and Fig. 3 (example trajectories, here). -->
+<!-- TODO: Fig. 3 (example trajectories, here). -->
 
 ### 6.2 Public benchmark: EnvShip Track A
 
 We first verified that our use of the benchmark reproduces the published results. Our DR and CV reproduce every column
 of Table 3 of the EnvShip paper on DMA to the published decimal, the window and vessel counts match its Table 2, and
-the strata use the labels of the authors' code. <!-- §12.21 --> <!-- TODO: EnvShip reference (arXiv 2606.15240 v2) -->
+the strata use the labels of the authors' code. <!-- §12.21; arXiv 2606.15240 v2 -->
 Table 3 compares our models with the published results.
 
 Table 3
 EnvShip Track A, test ADE and FDE, in m, reported as mean ± standard deviation over five seeds. DR is given as our value
 / the value of the EnvShip paper. <!-- T2; §12.21 -->
 
-| Source | DR (ours / paper) | Best published<sup>a</sup> | Model card<sup>b</sup> | M0 (ours) | Memory (agree) | Memory − M0 (*z*) | Memory / DR (best published / DR) | Memory FDE |
-|---|---|---|---|---|---|---|---|---|
-| DMA | 91.56 / 91.6 | 85.5 (LSTM + SDF) | 78.74 | 81.97 ± 0.29 | **68.90 ± 0.39** | −13.07 ± 0.16 (−81.8) | 0.752 (0.933) | 166.42 ± 1.01 |
-| NOAA | 103.65 / 106.5 | 91.7 (TCN, multi-source) | 97.12 | 92.26 ± 1.24 | **82.05 ± 0.62** | −10.21 ± 0.73 (−13.9) | 0.792 (0.861) | 202.94 ± 1.15 |
-| Piraeus | 194.66 / – | 142.1 (LSTM + SDF, multi-source) | 139.82 | 166.54 ± 1.93 | **133.58 ± 0.40** | −32.96 ± 0.91 (−36.1) | 0.686 (–) | 326.57 ± 1.58 |
-| Norway | 108.36 / 108.4 | 108.4 (DR) | 106.61 | 101.44 ± 0.12 | **100.63 ± 0.51** | −0.81 ± 0.23 (−3.4) | 0.929 (1.000) | 228.83 ± 1.41 |
+| Source | DR (ours / paper) | Best published<sup>a</sup> | M0 (ours) | Memory (agree) | Memory − M0 (*z*) | Memory / DR (best published / DR) | Memory FDE |
+|---|---|---|---|---|---|---|---|
+| DMA | 91.56 / 91.6 | 85.5 (LSTM + SDF) | 81.97 ± 0.29 | **68.90 ± 0.39** | −13.07 ± 0.16 (−81.8) | 0.752 (0.933) | 166.42 ± 1.01 |
+| NOAA | 103.65 / 106.5 | 91.7 (TCN, multi-source) | 92.26 ± 1.24 | **82.05 ± 0.62** | −10.21 ± 0.73 (−13.9) | 0.792 (0.861) | 202.94 ± 1.15 |
+| Piraeus | 194.66 / – | 142.1 (LSTM + SDF, multi-source) | 166.54 ± 1.93 | **133.58 ± 0.40** | −32.96 ± 0.91 (−36.1) | 0.686 (–) | 326.57 ± 1.58 |
+| Norway | 108.36 / 108.4 | 108.4 (DR) | 101.44 ± 0.12 | **100.63 ± 0.51** | −0.81 ± 0.23 (−3.4) | 0.929 (1.000) | 228.83 ± 1.41 |
 
 <sup>a</sup> Lowest ADE anywhere in the EnvShip paper (v2: Table 3, Section 5.1, Table 5). The paper reports FDE only for
 DMA (210.3 m).
-<sup>b</sup> Deterministic EnvShip-PhysFuse in the authors' Hugging Face model card; not peer-reviewed, and found after
-our preregistration. <!-- §12.21 -->
-Model names in the third column are those of the EnvShip paper. <!-- TODO: expand SDF as defined in the EnvShip paper -->
+<!-- Removed (user, 2026-12-14: compare only with the EnvShip paper): EnvShip-PhysFuse, deterministic test ADE
+in the Hugging Face model card mark000071/transformer-ship-traj-pred (not peer-reviewed, found after preregistration):
+DMA 78.74, NOAA 97.12, Piraeus 139.82, Norway 106.61; ours lower by 12.5%, 15.5%, 4.5%, 5.6%. Card minADE@6:
+48.5, 61.1, 89.2, 71.7 (metric undefined; linked repository 404 on 13 December 2026). Keep for the response to
+reviewers. Spec §12.21. -->
+Model names in the third column are those of the EnvShip paper: SDF, signed-distance field; TCN, temporal
+convolutional network.
 
 Both preregistered criteria are met in all four sources: the memory model has a lower ADE than the best published result
 and a lower ratio to DR, and it outperforms our M0 with *z* < −3. <!-- §12.21 --> On DMA, our M0 alone already
 outperforms every model in Table 3 of the EnvShip paper (81.97 m against 85.5 m), and the memory reduces the ADE by a
-further 13 m. The memory model also outperforms the numbers of the model card, by 12.5%, 15.5%, 4.5% and 5.6% for DMA,
-NOAA, Piraeus and Norway. This claim concerns the deterministic single-trajectory ADE only; the minADE@6 of the card is a
-different metric (Section 6.6).
+further 13 m.
 
 Table 4
 ADE on the DMA test set by the strata of Table 3 of the EnvShip paper, in m: ours / best value in that column of the
@@ -447,8 +459,8 @@ the following order: the switch's own prediction; the mean trajectories of the n
 endpoints lie within 300 m form one branch), largest branch first; and six motion anchors, obtained by k-means on the
 memory futures of moving vessels, normalised by speed and scaled to the speed of the query. A hypothesis is skipped if
 its endpoint lies within 300 m of one already chosen. <!-- §12.29 --> Retrieving several futures from a memory has
-already been proposed for AIS (MANTRA-AIS), so we report this only as a supplement, not as a contribution.
-<!-- §13; TODO: MANTRA-AIS reference (arXiv 2606.06311) --> The anchors were corrected once on validation, before the
+already been proposed for AIS with a memory-augmented network (Koo et al., 2026), so we report this only as a
+supplement, not as a contribution. <!-- §13 --> The anchors were corrected once on validation, before the
 test: in the first version, near-stationary windows turned GPS noise into outlier anchors. <!-- §12.29 -->
 
 Table 7
@@ -470,9 +482,7 @@ deterministic prediction of Tables 2 and 3. <!-- T7; §12.29 -->
 
 The neighbour branches are better hypotheses than generic motion anchors in all nine regions. The gain is concentrated
 on covered and hard windows (hard windows: −141 to −445 m in our regions). On easy windows the memory adds nothing: the
-CI includes zero or the difference is slightly positive (Norway, +0.26 m ADE). We do not compare with the minADE@6 of
-the EnvShip model card (48.5, 61.1, 89.2 and 71.7 m), because the card defines neither the metric nor how its hypotheses
-are built, and the repository it points to was unavailable on 13 December 2026.
+CI includes zero or the difference is slightly positive (Norway, +0.26 m ADE).
 
 ## Appendix A. Computational cost
 
@@ -491,6 +501,31 @@ In addition, agree needs the neighbour search, 0.012–0.116 ms per query on the
 queries against a memory of 165,000 windows; Houston: 21.8 s for 188,000 queries against 1.49 million windows), and the
 assembly of the context, 0.026 ms. The total for one vessel on the CPU is about 1.2 ms, orders of magnitude below the
 AIS reporting interval. <!-- TODO: memory size in RAM. -->
+
+## References
+
+Geofabrik, 2026. OpenStreetMap data extracts. https://download.geofabrik.de/ (accessed 13 December 2026).
+<!-- Extracts (spec §5, §12.22): Southern California, Texas, Louisiana (2026-10-29); South Carolina, North Carolina,
+Virginia, Washington, Oregon, British Columbia (2026-12-09); those added for sf, nynj, miss on 2026-12-01 are not listed
+in the spec: read them from the stage C meta. -->
+
+Koo, W., Chang, S., Kim, H., 2026. AIS-based vessel trajectory prediction using memory-augmented neural networks. arXiv
+preprint arXiv:2606.06311. https://doi.org/10.48550/arXiv.2606.06311.
+
+Ma, K., Han, Q., Yao, J., Song, C., Wang, H., Wu, C., Chiasserini, C.F., 2026. EnvShip: A unified framework for context-aware and
+cross-region vessel trajectory forecasting. arXiv preprint arXiv:2606.15240v2. https://doi.org/10.48550/arXiv.2606.15240.
+<!-- Seven authors in the order of the v2 PDF header (the arXiv abstract page omits Chiasserini and lists Song before
+Yao). The v2 HTML lists KDD 2027 (Datasets & Benchmarks); cite as published only if
+it appears. -->
+
+Marine Cadastre, 2025. Vessel traffic data (AIS), March and December 2025.
+https://hub.marinecadastre.gov/pages/vesseltraffic (accessed 13 December 2026).
+
+OpenStreetMap contributors, 2026. Land polygons. https://osmdata.openstreetmap.de/data/land-polygons.html (accessed 13
+December 2026). Data available under the Open Database License.
+
+Xu, Z., Qin, R., 2026. AIS-based vessel trajectory prediction using H3-indexed historical trajectory context. J. Mar.
+Sci. Eng. 14, 1496. https://doi.org/10.3390/jmse14161496.
 
 <!--
 ## Remaining before this section is final
