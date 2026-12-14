@@ -31,6 +31,141 @@ Decisions (2026-12-13), following the published OE papers in docs/papers:
   generative-AI declaration: the user chose not to include one; the guide requires it when AI tools were used.
 -->
 
+## Abstract
+
+Deep models for vessel trajectory prediction are usually trained and evaluated in the same waters, so a new region
+requires retraining. We propose PAGE-Net, a past-agreement gated experience network that predicts the next 10 min of a
+vessel's track from its last 10 min of Automatic Identification System (AIS) reports. PAGE-Net retrieves trajectories
+of other vessels that passed the same place at a similar course and speed, and a gate weighs them by how well their
+past agrees with the observed past; windows without such trajectories use a model with land and traffic-habit context.
+The network is trained once and transferred to a new region by replacing only its memory. Trained on Southern
+California and tested in new US regions, PAGE-Net reduced the final displacement error at 10 min by 41–107 m (9–16%)
+relative to its memory-less counterpart on five clean test sets. On the EnvShip benchmark, the memory model achieved a
+lower average displacement error than the best published result on all four sources. One day of data from a new
+region, used as memory, outperformed fine-tuning on the same data, and with a wrong memory the gate closed. Inference
+takes about 1.2 ms per vessel on a CPU.
+<!-- 200 words (guide: ≤ 200); numbers from Tables 2, 3, 5 and A.1 -->
+
+Keywords: Vessel trajectory prediction; Automatic identification system; Trajectory retrieval; Memory-augmented
+network; Cross-region transfer; Maritime safety
+<!-- 1–7 keywords (guide); style of the OE papers in docs/papers -->
+
+## Highlights
+
+<!-- Separate file at submission (guide): 3–5 bullets, ≤ 85 characters each, including spaces. -->
+
+- A trajectory memory transfers a vessel predictor to new waters without retraining
+- A gate trusts retrieved trajectories only when their past matches the vessel's past
+- Final error at 10 min fell by 9–16% on five clean test sets in new US regions
+- One day of AIS data as memory outperformed fine-tuning on the same data
+- Lower error than the best published results on all four EnvShip benchmark sources
+
+## 1. Introduction
+
+Short-term prediction of vessel trajectories from Automatic Identification System (AIS) data supports collision-risk
+assessment, vessel traffic services and route monitoring. Deep models now dominate the task: recurrent and attention
+networks encode the observed track, and recent models add interactions with neighbouring vessels (Huang et al., 2024;
+Yin et al., 2026; Yu et al., 2026) or the geometry of the waterway (Xie et al., 2026). Most of these models are
+trained and evaluated in the same waters, often with a chronological split in which the same vessels appear in
+training and test, which overstates the accuracy expected for new vessels or waters (Raisi and Nazarzehi Had, 2026). What they learn about a waterway, such as where vessels turn or which channel they follow, is stored
+in their weights, and some of it is built explicitly for one area: channel axes fitted to the routes of one port (Xie
+et al., 2026), one model per route cluster (Li et al., 2026) or per berthing side (Shin and Yang, 2025). A new region
+then requires new data and retraining. On the public EnvShip benchmark, models trained on Danish waters lose 15–20 m of
+average displacement error when applied to US waters, and models with coastline context lose no less than a model
+without it (Ma et al., 2026).
+
+Historical AIS data contain this knowledge explicitly: vessels that passed the same place at a similar course and speed
+show where a vessel is likely to go next. Two recent studies retrieve such trajectories from a memory for vessel
+prediction (Koo et al., 2026; Zhang et al., 2026), and another feeds statistics of historical traffic to the predictor
+through a learned selector (Xu and Qin, 2026). Three questions remain open. First, can a memory be exchanged, so that a
+model trained in one region works in another when only its memory comes from the new region? Second, how should the
+model decide when to trust the retrieved trajectories rather than its own extrapolation, given that a retrieved
+trajectory can be close in position, course and speed and still belong to another manoeuvre? Third, how much data from
+a new region does a memory need, and is it better used as memory or for fine-tuning?
+
+This paper addresses these questions with PAGE-Net. A temporal convolutional network predicts a residual on top of
+constant velocity. A memory branch retrieves up to 16 trajectories of other vessels from the memory of the region,
+moves their futures into the frame of the query and weighs them by attention. A gate mixes the memory prediction with
+the physics prediction according to how well the observed past of each neighbour agrees with that of the query, and it
+is trained with deliberately wrong neighbours so that it learns to close. Windows without neighbours use the backbone
+with land and traffic-habit context. The network is trained once, in Southern California, and evaluated in seven other
+US regions and in a second season, as well as on the four sources of EnvShip Track A, with every split vessel-disjoint
+and every model choice made on validation data.
+
+The main contributions are as follows:
+
+(1) A trajectory memory with a past-agreement gate that transfers a vessel predictor to new regions without
+retraining: on five clean test sets, PAGE-Net reduces the final displacement error at 10 min by 9–16% relative to the
+same backbone with land and habit context, and on EnvShip the memory model has a lower error than the best published
+result on all four sources.
+
+(2) Evidence that the gain comes from the content of the memory and that the gate protects against a wrong memory: with
+shuffled neighbours the gate closes, and the error returns close to that of the model without memory.
+
+(3) A comparison of memory and fine-tuning as functions of the amount of data from the new region: one day of data used
+as memory outperforms a model trained on all days of the region, and the memory outperforms the best-tuned fine-tuning
+at every amount of data tested.
+
+(4) An evaluation protocol for cross-region prediction with vessel-disjoint splits, a 24 h separation between memory and
+query, clean test regions built after the model was frozen, and results stratified by difficulty, which reports where
+the model does not help: on easy windows and where the memory has no coverage.
+
+The rest of the paper is organised as follows. Section 2 reviews related work. Section 3 describes the data and
+Section 4 the method. Section 5 gives the experimental protocol and Section 6 the results. Section 7 concludes.
+<!-- Sources: spec §13.7, §13.10–§13.12; EnvShip zero-shot DMA → NOAA: TCN 87.0 → 101.5, SDF 85.5 → 105.5, DR 91.6 → 106.5 (§13.1, §13.7). -->
+
+## 2. Related work
+
+### 2.1 Deep models for AIS trajectory prediction
+
+Recent models differ mainly in what they add to the encoder of the observed track. DualSTMA models the behaviour of the
+vessel and its interactions in two attention paths and controls the static attributes of neighbours with a gate
+(Huang et al., 2024). MIGSSM combines graphs of neighbourhood, sustained proximity and collision risk with a latent
+intention to generate multiple hypotheses (Yin et al., 2026), and RIST-Net biases the interaction attention towards
+high-risk neighbours and decodes short-, medium- and long-term trends (Yu et al., 2026). Other studies encode the
+waterway: a channel-aware residual BiLSTM predicts a correction to constant velocity using the axis of the channel,
+fitted to the AIS routes of the area, and reduces the ADE by 28–35% (Xie et al., 2026). Region-specific structure can
+also be imposed through separate models per route cluster (Li et al., 2026) or per berthing side (Shin and Yang, 2025).
+These models are evaluated in the waters they were trained on. The EnvShip benchmark makes the transfer question
+explicit, with four public sources and a zero-shot setting, and shows that context features such as signed-distance
+fields of the coast do not prevent the loss of accuracy in a new region (Ma et al., 2026). <!-- §13.7, §13.11 -->
+
+### 2.2 Historical traffic as prior knowledge
+
+Historical AIS data have been used as priors in several forms: route clusters (Li et al., 2026), channel geometry
+(Xie et al., 2026), and statistics of historical traffic per spatial cell. The closest to our setting is the work of
+Xu and Qin (2026), who aggregate historical displacements per H3 cell, course sector and speed class, and let a learned
+selector decide how much of this context enters the forecast; the context of a new region can be built from its AIS
+archive without retraining. Our habit map in Φ3 follows the same idea in a different form, a polar distribution aligned
+with the course of the vessel. The memory of PAGE-Net differs in that it keeps individual trajectories rather than cell
+averages, so that it can represent several continuations at the same place. <!-- §13.10, §13.11 -->
+
+### 2.3 Trajectory memory and retrieval
+
+Memory-augmented networks store pairs of encoded past and future trajectories and retrieve the futures whose pasts
+are most similar to the observation. MANTRA introduced this approach for road agents, decoding several retrieved
+futures as multiple hypotheses, and showed that the memory can keep improving after training by storing new examples
+(Marchetti et al., 2020). Koo et al.
+(2026) adapted MANTRA to AIS data, adding speed and course to the encodings, and decode the retrieved futures
+as multiple hypotheses. Zhang et al. (2026) first filter historical trajectories by a spatial buffer around the
+observation, then retrieve the most similar ones in a learned representation and fuse their futures with an LSTM
+encoding through attention, with ADE reductions of 7.7–10.5% over the best baseline at horizons of 60–180 min in the Pearl River
+Delta. Both studies train and test in the same waters with a chronological split, and neither has a mechanism trained
+to ignore a wrong memory. PAGE-Net
+differs in three respects: retrieval uses explicit thresholds on distance, course and speed and excludes the query's
+own vessel; a gate trained with corrupted neighbours decides when the memory is trusted; and the memory is exchanged
+between regions, with the network trained only once. <!-- §13.12 -->
+
+### 2.4 Evaluation protocol
+
+Results in vessel trajectory prediction depend strongly on the protocol. Raisi and Nazarzehi Had (2026) showed that
+sharing vessels between training and test lowers the one-hour error of models that use absolute positions by 23–30%,
+and that holding out a region raises their error to 5–8 times that of constant velocity; errors measured with shared
+vessels therefore overstate the accuracy that can be expected for new vessels or waters. Small differences between
+models can also lie within the variation across seeds. <!-- arXiv 2609.25827v2, abstract --> We therefore use
+vessel-disjoint splits, report paired per-seed differences with their standard error and a confidence interval over
+vessels, and fix every threshold on validation data before the test.
+
 ## 3. Data
 
 ### 3.1 AIS data and study areas
@@ -512,6 +647,46 @@ The neighbour branches are better hypotheses than generic motion anchors in all 
 on covered and hard windows (hard windows: −141 to −445 m in our regions). On easy windows the memory adds nothing: the
 CI includes zero or the difference is slightly positive (Norway, +0.26 m ADE).
 
+## 7. Conclusion
+
+This paper proposed PAGE-Net, a vessel trajectory predictor that combines a temporal convolutional backbone with a
+memory of the past AIS trajectories of a region. For each query, trajectories of other vessels that passed the same
+place at a similar course and speed are retrieved, moved into the course frame of the query and weighted by a learned
+attention. A gate, trained with deliberately corrupted neighbours, mixes them with a physics branch according to how
+well their observed past agrees with that of the query. Windows without neighbours use Φ3, the backbone with land and
+traffic-habit context. The network is trained once, on Southern California, and transferred to a new region by
+replacing its memory and habit map. Model choices were made on validation data, and the test sets were evaluated once.
+
+On the five clean test sets, PAGE-Net reduced the FDE at 10 min relative to Φ3 by 41.0–106.6 m (9–16%), with every
+vessel bootstrap CI below zero, and it outperformed Φ3, M0 and the LSTM in all nine regions. A memory nine months old
+still reduced the FDE by 64.2 m in San Francisco in December. On the four sources of EnvShip Track A, the memory model
+achieved a lower ADE than the best published result (on DMA, 68.90 m against 85.5 m). In a new region, one day of data
+used as memory outperformed an M0 trained on all days of the region, and with seven days the memory outperformed the
+best-tuned fine-tuning by 125–193 m. The gain comes from the content of the memory: with shuffled neighbours the
+past-agreement gate closes (mean *g* 0.07–0.15), at a cost of at most 1% FDE with a correct memory. Inference takes about
+1.2 ms per vessel on a CPU. <!-- Tables 2, 3, 5, 6, A.1; Sections 6.1–6.4 -->
+
+The study has limitations. First, the gain exists only where the memory covers the query: uncovered windows fall back to
+Φ3, and with a sparse memory the gain vanishes (Norway, 7% coverage, 0.8 m). Most uncovered hard windows are turns
+whose direction could not be predicted from the information available at *t*<sub>0</sub>. Second, PAGE-Net is not better than CV
+on easy windows; it stays within 2 m of it. Third, the gate cannot detect a memory that matches the observed past but
+not the future, such as a route that changed after the memory was collected, and on covered windows with diverging
+neighbours the model remains far from an oracle that picks the best neighbour (291 m against 154 m in Houston). Fourth,
+the model was trained on one region and one month, the regions are US coastal waters and the four EnvShip sources, the
+horizon is 10 min, and the main prediction is deterministic. Fifth, the memory must be kept current: in San Francisco in
+December, the memory of the same month outperformed the one nine months older by 33.4 m on average.
+<!-- Sections 6.1, 6.4, 6.5 -->
+
+Future work can address these limitations in four directions. First, giving each neighbour a second candidate future,
+moved along its own path (a Frenet frame) rather than rigidly, was better than the memory model on validation in all
+seven regions, by 4.2–20.8 m, but exceeded the preregistered limit on covered easy windows in South Florida (+0.66 m
+against +0.63 m) and was therefore not adopted; a variant that leaves easy windows intact could replace the current
+transfer. <!-- §12.27, §12.28 --> Second, uncovered turns need information that AIS kinematics
+do not provide, such as the declared destination, traffic separation schemes or port schedules. Third, incremental
+updating and pruning of the memory would keep it current and bound its size. Finally, the approach should be tested on
+longer horizons, in non-US waters with other traffic rules, and with multiple calibrated hypotheses, for which the
+neighbour branches of Section 6.6 are a first step.
+
 ## Appendix A. Computational cost
 
 Table A.1 gives the inference time per window, measured on an RTX 4090 GPU and the CPU of the same server.
@@ -537,8 +712,15 @@ Geofabrik, 2026. OpenStreetMap data extracts. https://download.geofabrik.de/ (ac
 Virginia, Washington, Oregon, British Columbia (2026-12-09); those added for sf, nynj, miss on 2026-12-01 are not listed
 in the spec: read them from the stage C meta. -->
 
+Huang, F., Liu, Z., Li, X., Mou, F., Li, P., Fan, Z., 2024. Vessel trajectory prediction based on AIS data: dual-path
+spatial–temporal attention network with multi-attribute information. J. Mar. Sci. Eng. 12, 2031.
+https://doi.org/10.3390/jmse12112031.
+
 Koo, W., Chang, S., Kim, H., 2026. AIS-based vessel trajectory prediction using memory-augmented neural networks. arXiv
 preprint arXiv:2606.06311. https://doi.org/10.48550/arXiv.2606.06311.
+
+Li, Y., Song, L., Yang, Z., Li, H., 2026. Cluster-aware deep learning-based vessel trajectory prediction for maritime
+traffic management. Ocean Coast. Manag. 276, 108160. https://doi.org/10.1016/j.ocecoaman.2026.108160.
 
 Ma, K., Han, Q., Yao, J., Song, C., Wang, H., Wu, C., Chiasserini, C.F., 2026. EnvShip: A unified framework for context-aware and
 cross-region vessel trajectory forecasting. arXiv preprint arXiv:2606.15240v2. https://doi.org/10.48550/arXiv.2606.15240.
@@ -546,15 +728,36 @@ cross-region vessel trajectory forecasting. arXiv preprint arXiv:2606.15240v2. h
 Yao). The v2 HTML lists KDD 2027 (Datasets & Benchmarks); cite as published only if
 it appears. -->
 
+Marchetti, F., Becattini, F., Seidenari, L., Del Bimbo, A., 2020. MANTRA: memory augmented networks for multiple
+trajectory prediction. In: Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR),
+pp. 7143–7152. <!-- TODO: pages and DOI from IEEE Xplore (the CVF PDF has none) -->
+
 Marine Cadastre, 2025. Vessel traffic data (AIS), March and December 2025.
 https://hub.marinecadastre.gov/pages/vesseltraffic (accessed 13 December 2026).
 
 OpenStreetMap contributors, 2026. Land polygons. https://osmdata.openstreetmap.de/data/land-polygons.html (accessed 13
 December 2026). Data available under the Open Database License.
 
+Raisi, Z., Nazarzehi Had, V.M., 2026. Protocol before progress: leakage-aware evaluation of AIS-based vessel trajectory
+prediction. arXiv preprint arXiv:2609.25827v2. https://doi.org/10.48550/arXiv.2609.25827.
+
+Shin, G.-h., Yang, H., 2025. Vessel trajectory prediction in harbors: a deep learning approach with maritime-based data
+preprocessing and berthing side integration. Ocean Eng. 316, 119908. https://doi.org/10.1016/j.oceaneng.2024.119908.
+
+Xie, H., Shi, Z., Jiang, Y., Ren, Y., 2026. Channel-aware residual BiLSTM for ship trajectory prediction and collision
+risk assessment in restricted waters. J. Mar. Sci. Eng. 14, 1437. https://doi.org/10.3390/jmse14151437.
+
 Xu, Z., Qin, R., 2026. AIS-based vessel trajectory prediction using H3-indexed historical trajectory context. J. Mar.
 Sci. Eng. 14, 1496. https://doi.org/10.3390/jmse14161496.
 
+Yin, X., Yue, H., Yu, Q., Feng, H., Zhang, Z., 2026. AIS-based risk-aware multi-graph vessel trajectory prediction with
+conditional intention modeling. Ocean Eng. 364, 126755. https://doi.org/10.1016/j.oceaneng.2026.126755.
+
+Yu, Y., Lin, H., Dai, S., 2026. RIST-Net: a risk-aware spatiotemporal interaction and risk-guided multi-scale trend
+decoding network for vessel trajectory prediction. Ocean Eng. 367, 127938. https://doi.org/10.1016/j.oceaneng.2026.127938.
+
+Zhang, P., Yang, T., Yang, D., Jiang, N., Du, K., Yang, M., 2026. Spatially constrained memory-augmented vessel
+trajectory prediction in complex nearshore waters. ISPRS Int. J. Geo-Inf. 15, 506. https://doi.org/10.3390/ijgi15110506.
 <!--
 ## Remaining before this section is final
 
