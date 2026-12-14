@@ -2361,6 +2361,66 @@ def test_time_inference_bench_and_head():
     h = TI.head(p, 2)
     assert h["x"].shape == (2, 2) and list(h["th"]) == [0, 1]
 
+
+def test_paper_houston_subset_independent_of_early_stopping():
+    """paper_houston (spec §12.30): the train subset is the shortest prefix of whole vessels in sha1('hsub:') order
+    that reaches the target window count; val/test are unchanged; the rest of train is 'unused'; the salt differs
+    from the early-stopping hash, so about 10% of the subset vessels are early-stopping vessels (with the 'es:' hash
+    all of them would be)."""
+    import baselines as BL
+    import paper_houston as H
+    import stageB_manifests as SB
+    rng = np.random.default_rng(0)
+    n_v = 1000
+    mmsi = 366000000 + np.arange(n_v)
+    sp = np.where(np.arange(n_v) % 10 == 8, "val", np.where(np.arange(n_v) % 10 == 9, "test", "train"))
+    per = rng.integers(5, 60, n_v)
+    t = pd.DataFrame({"window_id": np.arange(per.sum()), "mmsi": np.repeat(mmsi, per), "split": np.repeat(sp, per)})
+    n_target = int((t["split"] == "train").sum() * 0.25)
+    s = H.subset_train(t, n_target)
+    tr = s[s["split"] == "train"]
+    assert len(tr) >= n_target
+    kept = tr["mmsi"].unique()
+    h = SB._hash01(kept, H.SALT)
+    last = kept[np.argmax(h)]
+    assert len(tr) - int((tr["mmsi"] == last).sum()) < n_target          # minimal: without its last vessel it is short
+    assert (s.loc[s["split"].isin(["val", "test"])].equals(t.loc[t["split"].isin(["val", "test"])]))
+    assert set(s["split"]) == {"train", "val", "test", "unused"} and len(s) == len(t)
+    share = float((BL._hash01(kept) < 0.1).mean())
+    assert 0.05 < share < 0.15, share
+    assert H.subset_train(t, n_target).equals(s)                          # deterministic
+
+
+def test_paper_houston_judge_unseen_only_and_count():
+    """paper_houston --judge: H1 uses only windows of vessels outside the Houston train subset (seen_h = 0), and the
+    verdict needs ≥ 5 of the regions to pass."""
+    import paper_houston as H
+    d = Path(tempfile.mkdtemp())
+    try:
+        rng = np.random.default_rng(1)
+
+        def region(name, good):
+            n = 400
+            df = pd.DataFrame({"window_id": np.arange(n), "mmsi": np.repeat(np.arange(40), 10),
+                               "seen_h": (np.repeat(np.arange(40), 10) < 10).astype(np.int8), "fde_cv": 600.0})
+            for k in range(3):
+                base = 500 + rng.normal(0, 5, n)
+                df[f"fde_final_s{k}"] = base
+                gain = np.where(df["seen_h"] == 1, -200.0, -30.0 if good else 30.0)
+                df[f"fde_switch_s{k}"] = base + gain + 0.1 * k
+            df.to_parquet(d / f"hval_{name}.parquet", index=False)
+            (d / f"hval_{name}.json").write_text("{}", encoding="utf-8")
+        for i in range(7):
+            region(f"r{i}", good=i < 4)                                   # seen windows always gain: must be ignored
+        j = H.judge(str(d / "hval_*.json"))
+        assert j["verdict"] == {"regions": 7, "passed": 4, "pass": False}
+        assert j["regions"]["r0"]["n"] == 300 and j["regions"]["r0"]["H1"]["pass"]
+        assert not j["regions"]["r5"]["H1"]["pass"]
+        region("r5", good=True)
+        assert H.judge(str(d / "hval_*.json"))["verdict"]["pass"]
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
 if __name__ == "__main__":
     k = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else ""
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f) and k in n]
