@@ -31,6 +31,18 @@ Decisions (2026-12-13), following the published OE papers in docs/papers:
   generative-AI declaration: the user chose not to include one; the guide requires it when AI tools were used.
 -->
 
+# PAGE-Net: a past-agreement gated trajectory memory for vessel trajectory prediction in new regions without retraining
+
+Emmanouil Loukas Zannos<sup>a,*</sup>, Ioannis Hatzilygeroudis<sup>a</sup>
+
+<sup>a</sup> Department of Computer Engineering and Informatics, University of Patras, 26504 Rio, Patras, Greece
+
+\* Corresponding author. E-mail address: manoszannos1@gmail.com (E.L. Zannos).
+
+<!-- Title approved by the user (2026-12-14). Names in Latin script as on the identity card (Zannos Emmanouil-Loukas),
+given names first and without a hyphen (user, 2026-12-14), as in the OE papers. Address from the official CEID website (University Campus, 26504 Rio). TODO: the supervisor confirms the affiliation
+when the draft is ready. -->
+
 ## Abstract
 
 Deep models for vessel trajectory prediction are usually trained and evaluated in the same waters, so a new region
@@ -63,8 +75,8 @@ network; Cross-region transfer; Maritime safety
 ## 1. Introduction
 
 Short-term prediction of vessel trajectories from Automatic Identification System (AIS) data supports collision-risk
-assessment, vessel traffic services and route monitoring. Deep models now dominate the task: recurrent and attention
-networks encode the observed track, and recent models add interactions with neighbouring vessels (Huang et al., 2024;
+assessment, vessel traffic services and route monitoring. Deep models now dominate the task: recurrent encoder–decoders
+(Capobianco et al., 2021) and transformers (Nguyen and Fablet, 2024) encode the observed track, and recent models add interactions with neighbouring vessels (Huang et al., 2024;
 Yin et al., 2026; Yu et al., 2026) or the geometry of the waterway (Xie et al., 2026). Most of these models are
 trained and evaluated in the same waters, often with a chronological split in which the same vessels appear in
 training and test, which overstates the accuracy expected for new vessels or waters (Raisi and Nazarzehi Had, 2026). What they learn about a waterway, such as where vessels turn or which channel they follow, is stored
@@ -118,13 +130,15 @@ Section 4 the method. Section 5 gives the experimental protocol and Section 6 th
 
 ### 2.1 Deep models for AIS trajectory prediction
 
-Recent models differ mainly in what they add to the encoder of the observed track. DualSTMA models the behaviour of the
+Early deep models for AIS data were recurrent encoder–decoders trained on historical trajectories (Capobianco et al.,
+2021); TrAISformer represents AIS data as discrete, high-dimensional tokens and is trained with a cross-entropy loss
+(Nguyen and Fablet, 2024). Recent models differ mainly in what they add to the encoder of the observed track. DualSTMA models the behaviour of the
 vessel and its interactions in two attention paths and controls the static attributes of neighbours with a gate
 (Huang et al., 2024). MIGSSM combines graphs of neighbourhood, sustained proximity and collision risk with a latent
 intention to generate multiple hypotheses (Yin et al., 2026), and RIST-Net biases the interaction attention towards
 high-risk neighbours and decodes short-, medium- and long-term trends (Yu et al., 2026). Other studies encode the
-waterway: a channel-aware residual BiLSTM predicts a correction to constant velocity using the axis of the channel,
-fitted to the AIS routes of the area, and reduces the ADE by 28–35% (Xie et al., 2026). Region-specific structure can
+waterway: a channel-aware residual bidirectional long short-term memory (BiLSTM) network predicts a correction to constant velocity using the axis of the channel,
+fitted to the AIS routes of the area, and reduces the average displacement error (ADE) by 28–35% (Xie et al., 2026). Region-specific structure can
 also be imposed through separate models per route cluster (Li et al., 2026) or per berthing side (Shin and Yang, 2025).
 These models are evaluated in the waters they were trained on. The EnvShip benchmark makes the transfer question
 explicit, with four public sources and a zero-shot setting, and shows that context features such as signed-distance
@@ -133,10 +147,11 @@ fields of the coast do not prevent the loss of accuracy in a new region (Ma et a
 ### 2.2 Historical traffic as prior knowledge
 
 Historical AIS data have been used as priors in several forms: route clusters (Li et al., 2026), channel geometry
-(Xie et al., 2026), and statistics of historical traffic per spatial cell. The closest to our setting is the work of
+(Xie et al., 2026), Gaussian mixture models of the lateral position and speed of vessels along an inland fairway used
+as input features of a transformer (Donandt and Söffker, 2024), and statistics of historical traffic per spatial cell. The closest to our setting is the work of
 Xu and Qin (2026), who aggregate historical displacements per H3 cell, course sector and speed class, and let a learned
 selector decide how much of this context enters the forecast; the context of a new region can be built from its AIS
-archive without retraining. Our habit map in Φ3 follows the same idea in a different form, a polar distribution aligned
+archive without retraining. The habit map of our context model (Section 4.1) follows the same idea in a different form, a polar distribution aligned
 with the course of the vessel. The memory of PAGE-Net differs in that it keeps individual trajectories rather than cell
 averages, so that it can represent several continuations at the same place. <!-- §13.10, §13.11 -->
 
@@ -148,8 +163,8 @@ futures as multiple hypotheses, and showed that the memory can keep improving af
 (Marchetti et al., 2020). Koo et al.
 (2026) adapted MANTRA to AIS data, adding speed and course to the encodings, and decode the retrieved futures
 as multiple hypotheses. Zhang et al. (2026) first filter historical trajectories by a spatial buffer around the
-observation, then retrieve the most similar ones in a learned representation and fuse their futures with an LSTM
-encoding through attention, with ADE reductions of 7.7–10.5% over the best baseline at horizons of 60–180 min in the Pearl River
+observation, then retrieve the most similar ones in a learned representation and fuse their futures with the encoding of a long short-term memory (LSTM)
+network through attention, with ADE reductions of 7.7–10.5% over the best baseline at horizons of 60–180 min in the Pearl River
 Delta. Both studies train and test in the same waters with a chronological split, and neither has a mechanism trained
 to ignore a wrong memory. PAGE-Net
 differs in three respects: retrieval uses explicit thresholds on distance, course and speed and excludes the query's
@@ -193,8 +208,9 @@ and canals; memory on inland waterways (e.g. the Mississippi and Columbia rivers
 
 ### 3.2 Preprocessing
 
-The raw reports are read by column name, and all days of a month are processed together for each vessel, so that no
-trajectory is cut at midnight UTC. We keep reports with a valid nine-digit MMSI whose Maritime Identification Digits
+AIS data contain noise, duplicates, gaps and erroneous fields that must be handled before learning (Emmens et al.,
+2021). The raw reports are read by column name, and all days of a month are processed together for each vessel, so that no
+trajectory is cut at midnight UTC. We keep reports with a valid nine-digit Maritime Mobile Service Identity (MMSI) whose Maritime Identification Digits
 lie in 201–775 (ship stations). Sentinel values of heading, course over ground (COG) and speed over ground (SOG), and
 SOG above 55 kn (28.3 m/s), are set to missing while the report is kept. Of duplicate reports with the same MMSI and
 timestamp, the most complete one is kept. <!-- §3, A1–A5 --> An isolated report is removed as a spike when the implied
@@ -208,11 +224,14 @@ than 5 min are removed. Each segment is then resampled to a 1 min grid by kinema
 SOG and COG of the two enclosing reports (linear interpolation when they are not valid), with no grid point inside a
 gap longer than 180 s. SOG is interpolated linearly when the two reports differ by at most 5 kn (2.6 m/s) and is
 otherwise taken from the nearest report, and COG is treated as invalid below 0.5 kn (0.26 m/s). <!-- §3, A7–A12 -->
+Kinematic interpolation was chosen because it reconstructs turns better than linear interpolation (Chen et al., 2025),
+whereas cubic splines can produce physically unrealistic motion on corrupted tracks (Goh et al., 2026). <!-- §13.3,
+§13.4; V3 -->
 For each grid point we store the time to the next report used for it, so that every input can be restricted to the
 reports available at the end of the observation window. <!-- §3, stageA-v3.4; §12.6 --> Land and coastline
 features come from OpenStreetMap land polygons minus the water polygons of the Geofabrik regional extracts (OpenStreetMap contributors, 2026; Geofabrik, 2026); a window with any point deeper than 25 m inside
 land is removed, since such points are errors (trailers, ramps or gaps in the map). <!-- §5, §4.2β; snapshots
-2026-10-29, 2026-12-01 and 2026-12-09; data © OpenStreetMap contributors, ODbL 1.0 --> Table 1 gives the numbers of reports at each
+2026-10-29, 2026-12-01 and 2026-12-10; data © OpenStreetMap contributors, ODbL 1.0 --> Table 1 gives the numbers of reports at each
 stage; in every region the numbers close, that is, the input equals the output plus every documented removal.
 Cleaning removes 0.4–2.2% of the reports in the area. The resampled grid has more points than there are reports,
 because moving vessels report about every 70 s (median) and the grid step is 60 s. <!-- T1; §2 -->
@@ -223,7 +242,7 @@ A sample is a window of 10 min of observation and 10 min of prediction on the 1 
 is a target if the vessel is complete over the 20 min and is moving according to the observation only: mean SOG of at
 least 0.5 kn (0.26 m/s) and a net displacement of at least 100 m. The headline windows, on which all results are
 reported, are those with a mean observed SOG of at least 3 kn (1.54 m/s). <!-- §4.2 --> Difficulty is measured by the
-FDE of CV that extrapolates the velocity of the last 3 min of observation; the windows are divided into easy, medium
+final displacement error (FDE) of constant velocity (CV) that extrapolates the velocity of the last 3 min of observation; the windows are divided into easy, medium
 and hard tiers at 80.4 m and 921.6 m, thresholds set on the Southern California training split so that the tiers hold
 35%, 40% and 25% of its windows, as in EnvShip, and applied unchanged to every region. <!-- §4.2β -->
 
@@ -262,9 +281,12 @@ test splits hold 120,000, 15,000 and 15,000 windows for DMA and 48,000, 6,000 an
 the training splits come from 3,307, 2,727, 1,447 and 554 vessels and the test splits from 341, 335, 162 and 65
 vessels for DMA, NOAA, Piraeus and Norway. <!-- T1 --> For our models each window is
 converted to the 1 min grid by taking every third point, and the predicted minutes are linearly interpolated back to
-the 20 s points for evaluation. <!-- §12.16 --> Because the NOAA source covers the same month and coast as our regions,
+the 20 s points for evaluation. This conversion alone, applied to the ground truth, costs an ADE of 2.18, 1.02, 2.39
+and 2.94 m on the test sets of DMA, NOAA, Piraeus and Norway, and no FDE, since the last point lies on the grid; it is
+included in every result we report. <!-- §12.16; minute_grid_interp_cost in reports/envship/es_*_test_s0.json,
+server 2026-12-14 --> Because the NOAA source covers the same month and coast as our regions,
 no model trained on our regions is evaluated on EnvShip: every model is trained on the benchmark's own training split
-and evaluated once on its test split. <!-- §12.16 --> <!-- TODO: interpolation cost on test (checklist) -->
+and evaluated once on its test split. <!-- §12.16 -->
 
 ## 4. Method
 
@@ -447,12 +469,13 @@ EnvShip Track A, test ADE and FDE, in m, reported as mean ± standard deviation 
 | Source | DR (ours / paper) | Best published<sup>a</sup> | M0 (ours) | Memory model | Memory − M0 (*z*) | Memory / DR (best published / DR) | Memory FDE |
 |---|---|---|---|---|---|---|---|
 | DMA | 91.56 / 91.6 | 85.5 (LSTM + SDF) | 81.97 ± 0.29 | **68.90 ± 0.39** | −13.07 ± 0.16 (−81.8) | 0.752 (0.933) | 166.42 ± 1.01 |
-| NOAA | 103.65 / 106.5 | 91.7 (TCN, multi-source) | 92.26 ± 1.24 | **82.05 ± 0.62** | −10.21 ± 0.73 (−13.9) | 0.792 (0.861) | 202.94 ± 1.15 |
-| Piraeus | 194.66 / – | 142.1 (LSTM + SDF, multi-source) | 166.54 ± 1.93 | **133.58 ± 0.40** | −32.96 ± 0.91 (−36.1) | 0.686 (–) | 326.57 ± 1.58 |
+| NOAA | 103.65 / 106.5 | 91.7 (TCN, trained without Piraeus) | 92.26 ± 1.24 | **82.05 ± 0.62** | −10.21 ± 0.73 (−13.9) | 0.792 (0.861) | 202.94 ± 1.15 |
+| Piraeus | 194.66 / – | 142.1 (LSTM + SDF, trained without Norway) | 166.54 ± 1.93 | **133.58 ± 0.40** | −32.96 ± 0.91 (−36.1) | 0.686 (–) | 326.57 ± 1.58 |
 | Norway | 108.36 / 108.4 | 108.4 (DR) | 101.44 ± 0.12 | **100.63 ± 0.51** | −0.81 ± 0.23 (−3.4) | 0.929 (1.000) | 228.83 ± 1.41 |
 
-<sup>a</sup> Lowest ADE anywhere in the EnvShip paper (v2: Table 3, Section 5.1, Table 5). The paper reports FDE only for
-DMA (210.3 m).
+<sup>a</sup> Lowest ADE anywhere in the EnvShip paper (v2: Table 3, Section 5.1, Table 5). For NOAA and Piraeus it comes
+from the source-removal rows of its Table 5, trained on the other three sources. On Track A the paper reports FDE only
+for DMA (210.3 m). <!-- Table 3 and Table 5 of EnvShip v2 checked against the user's copy, 2026-12-14 -->
 <!-- Removed (user, 2026-12-14: compare only with the EnvShip paper): EnvShip-PhysFuse, deterministic test ADE
 in the Hugging Face model card mark000071/transformer-ship-traj-pred (not peer-reviewed, found after preregistration):
 DMA 78.74, NOAA 97.12, Piraeus 139.82, Norway 106.61; ours lower by 12.5%, 15.5%, 4.5%, 5.6%. Card minADE@6:
@@ -464,7 +487,7 @@ convolutional network.
 Both preregistered criteria are met in all four sources: the memory model has a lower ADE than the best published result
 and a lower ratio to DR, and it outperforms our M0 with *z* < −3. <!-- §12.21 --> On DMA, our M0 alone already
 outperforms every model in Table 3 of the EnvShip paper (81.97 m against 85.5 m), and the memory reduces the ADE by a
-further 13 m.
+further 13 m. Table 4 breaks the DMA result down by the strata of the EnvShip paper.
 
 Table 4
 ADE on the DMA test set by the strata of Table 3 of the EnvShip paper, in m: ours / best value in that column of the
@@ -569,7 +592,7 @@ The gain comes from the content of the memory, not from capacity. With shuffled 
 retrieval-feature gate becomes worse than CV; with the gate off, the memory model is close to the M0 trained on Southern
 California; and the LSTM, with 33% more parameters than M0, is worse than M0. <!-- §12.13, §12.21 --> The
 past-agreement gate limits the damage of a wrong memory. The retrieval-feature gate kept trusting shuffled neighbours
-(mean *g* on covered windows 0.51–0.71), whereas the past-agreement gate closes (*g* = 0.07–0.15), and its FDE with a shuffled memory
+(mean *g* on covered windows 0.52–0.70), whereas the past-agreement gate closes (*g* = 0.07–0.15), and its FDE with a shuffled memory
 is within 0.7–4.2% of its FDE with the gate off. This robustness costs 0.7–1.0% FDE with a correct memory, within the
 preregistered limit of 1%. <!-- §12.13, §12.15 -->
 
@@ -606,9 +629,9 @@ on EnvShip has 7% test coverage and a gain over M0 of 0.8 m (*z* = −3.4). <!--
 
 Uncovered hard windows fall back to Φ3, and 53–62% of them are turns of at least 45°. The information available at *t*<sub>0</sub>
 (the vessel's past, the time of day and the vessel type) does not predict the direction of the turn: no selector passed
-in at least three of four regions. <!-- §12.23, §12.25 --> On covered windows with diverging neighbours, the model
-remains far from an oracle that picks the best neighbour (Houston, 291 m against 154 m on covered validation windows).
-<!-- §12.20 -->
+in at least three of four regions. <!-- §12.23, §12.25 --> On covered validation windows, the model remains far from an
+oracle that picks the best neighbour after the fact (Houston, 291 m against 154 m), and most of the gap (89–96% in
+the three transfer regions) lies in windows whose neighbours split into at least three branches. <!-- §12.20 -->
 
 <!-- Negative results section removed (2026-12-13): the published OE papers have no such section. For the Conclusion
 (limitations / future work): moving neighbour futures along their path (Frenet frame) was better than the memory model in all
@@ -670,15 +693,16 @@ The study has limitations. First, the gain exists only where the memory covers t
 Φ3, and with a sparse memory the gain vanishes (Norway, 7% coverage, 0.8 m). Most uncovered hard windows are turns
 whose direction could not be predicted from the information available at *t*<sub>0</sub>. Second, PAGE-Net is not better than CV
 on easy windows; it stays within 2 m of it. Third, the gate cannot detect a memory that matches the observed past but
-not the future, such as a route that changed after the memory was collected, and on covered windows with diverging
-neighbours the model remains far from an oracle that picks the best neighbour (291 m against 154 m in Houston). Fourth,
+not the future, such as a route that changed after the memory was collected, and when the neighbours diverge the model
+remains far from an oracle that picks the best neighbour (291 m against 154 m on covered windows in Houston). Fourth,
 the model was trained on one region and one month, the regions are US coastal waters and the four EnvShip sources, the
 horizon is 10 min, and the main prediction is deterministic. Fifth, the memory must be kept current: in San Francisco in
 December, the memory of the same month outperformed the one nine months older by 33.4 m on average.
 <!-- Sections 6.1, 6.4, 6.5 -->
 
 Future work can address these limitations in four directions. First, giving each neighbour a second candidate future,
-moved along its own path (a Frenet frame) rather than rigidly, was better than the memory model on validation in all
+moved along its own path (a Frenet frame, which has improved the generalisation of road-traffic predictors to unseen
+road geometries; Ye et al., 2023) rather than rigidly, was better than the memory model on validation in all
 seven regions, by 4.2–20.8 m, but exceeded the preregistered limit on covered easy windows in South Florida (+0.66 m
 against +0.63 m) and was therefore not adopted; a variant that leaves easy windows intact could replace the current
 transfer. <!-- §12.27, §12.28 --> Second, uncovered turns need information that AIS kinematics
@@ -703,14 +727,65 @@ Inference time per window, in ms. <!-- §12.24, §12.22 -->
 In addition, the memory model needs the neighbour search, 0.012–0.116 ms per query on the CPU (San Francisco: 0.24 s for 20,000
 queries against a memory of 165,000 windows; Houston: 21.8 s for 188,000 queries against 1.49 million windows), and the
 assembly of the context, 0.026 ms. The total for one vessel on the CPU is about 1.2 ms, orders of magnitude below the
-AIS reporting interval. <!-- TODO: memory size in RAM. -->
+AIS reporting interval. The memory takes 198 bytes per window (future and past at ten minutes, speed, vessel
+identifier and time), that is 31 MiB for San Francisco (164,645 windows) and 303 MiB for Mississippi Delta (1,604,154
+windows), the largest region. <!-- bank.npz array sizes, server 2026-12-14 -->
+
+## CRediT authorship contribution statement
+
+**Emmanouil Loukas Zannos:** Conceptualization, Methodology, Software, Validation, Formal analysis, Investigation,
+Data curation, Writing – original draft, Writing – review & editing, Visualization. **Ioannis Hatzilygeroudis:**
+Supervision, Writing – review & editing. <!-- TODO: the supervisor's roles to be confirmed with the supervisor. -->
+
+## Declaration of competing interest
+
+The authors declare that they have no known competing financial interests or personal relationships that could have
+appeared to influence the work reported in this paper. <!-- Confirmed by the user (2026-12-14); the declarations tool
+must also be completed at submission (guide). -->
+
+## Funding
+
+This research did not receive any specific grant from funding agencies in the public, commercial, or not-for-profit
+sectors. <!-- Confirmed by the user (2026-12-14). -->
+
+## Data availability
+
+The AIS data analysed in this study are publicly available at https://hub.marinecadastre.gov/pages/vesseltraffic
+(Marine Cadastre, 2025). The EnvShip benchmark is publicly available from its authors (Ma et al., 2026). Other data
+will be made available on request.
+
+## Acknowledgements
+
+The authors thank the Department of Computer Engineering and Informatics, University of Patras, for access to the
+GPU server (NVIDIA RTX 4090) on which the computations were carried out.
 
 ## References
 
+Capobianco, S., Millefiori, L.M., Forti, N., Braca, P., Willett, P., 2021. Deep learning methods for vessel trajectory
+prediction based on recurrent neural networks. IEEE Trans. Aerosp. Electron. Syst. 57, 4329–4346.
+https://doi.org/10.1109/TAES.2021.3096873.
+
+Chen, Y., Chen, Y., Cui, Y., Cai, X., Yin, C., Cheng, Y., 2025. Optimizing vessel trajectories: advanced denoising and
+interpolation techniques for AIS data. Ocean Eng. 327, 120988. https://doi.org/10.1016/j.oceaneng.2025.120988.
+
+Donandt, K., Söffker, D., 2024. Incorporating navigation context into inland vessel trajectory prediction: a Gaussian
+mixture model and transformer approach. arXiv preprint arXiv:2406.02344v3. https://doi.org/10.48550/arXiv.2406.02344.
+
+Emmens, T., Amrit, C., Abdi, A., Ghosh, M., 2021. The promises and perils of Automatic Identification System data.
+Expert Syst. Appl. 178, 114975. https://doi.org/10.1016/j.eswa.2021.114975.
+
 Geofabrik, 2026. OpenStreetMap data extracts. https://download.geofabrik.de/ (accessed 13 December 2026).
-<!-- Extracts (spec §5, §12.22): Southern California, Texas, Louisiana (2026-10-29); South Carolina, North Carolina,
-Virginia, Washington, Oregon, British Columbia (2026-12-09); those added for sf, nynj, miss on 2026-12-01 are not listed
-in the spec: read them from the stage C meta. -->
+<!-- Extracts with water polygons inside each region (stageC_meta.json, server 2026-12-14):
+2026-10-29: Southern California (socal), Houston (texas, louisiana);
+2026-12-01: San Francisco, both months (norcal, socal), New York–New Jersey (us-northeast, maryland, delaware),
+Mississippi Delta (louisiana, mississippi, alabama, florida);
+2026-12-10: Hampton Roads (north-carolina, virginia, maryland, south-carolina, delaware, us-northeast), South Florida
+(florida), Pacific Northwest (british-columbia, washington, oregon).
+The spec (§5, §12.22) gives 2026-12-09 for the last snapshot; the meta says 2026-12-10. -->
+
+Goh, J.-H., Teng, Y., Zhu, T., Kang, H.-S., Siow, C.-L., Guedes Soares, C., 2026. Data-driven AIS trajectory
+reconstruction framework for reliable ship trajectory prediction under sparse and irregular data conditions. Ocean Eng.
+364, 127152. https://doi.org/10.1016/j.oceaneng.2026.127152.
 
 Huang, F., Liu, Z., Li, X., Mou, F., Li, P., Fan, Z., 2024. Vessel trajectory prediction based on AIS data: dual-path
 spatial–temporal attention network with multi-attribute information. J. Mar. Sci. Eng. 12, 2031.
@@ -730,10 +805,13 @@ it appears. -->
 
 Marchetti, F., Becattini, F., Seidenari, L., Del Bimbo, A., 2020. MANTRA: memory augmented networks for multiple
 trajectory prediction. In: Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR),
-pp. 7143–7152. <!-- TODO: pages and DOI from IEEE Xplore (the CVF PDF has none) -->
+pp. 7143–7152. https://doi.org/10.1109/CVPR42600.2020.00717.
 
 Marine Cadastre, 2025. Vessel traffic data (AIS), March and December 2025.
 https://hub.marinecadastre.gov/pages/vesseltraffic (accessed 13 December 2026).
+
+Nguyen, D., Fablet, R., 2024. A transformer network with sparse augmented data representation and cross entropy loss
+for AIS-based vessel trajectory prediction. IEEE Access 12, 21596–21609. https://doi.org/10.1109/ACCESS.2024.3349957.
 
 OpenStreetMap contributors, 2026. Land polygons. https://osmdata.openstreetmap.de/data/land-polygons.html (accessed 13
 December 2026). Data available under the Open Database License.
@@ -750,6 +828,9 @@ risk assessment in restricted waters. J. Mar. Sci. Eng. 14, 1437. https://doi.or
 Xu, Z., Qin, R., 2026. AIS-based vessel trajectory prediction using H3-indexed historical trajectory context. J. Mar.
 Sci. Eng. 14, 1496. https://doi.org/10.3390/jmse14161496.
 
+Ye, L., Zhou, Z., Wang, J., 2023. Improving the generalizability of trajectory prediction models with Frenét-based
+domain normalization. arXiv preprint arXiv:2305.17965v3. https://doi.org/10.48550/arXiv.2305.17965.
+
 Yin, X., Yue, H., Yu, Q., Feng, H., Zhang, Z., 2026. AIS-based risk-aware multi-graph vessel trajectory prediction with
 conditional intention modeling. Ocean Eng. 364, 126755. https://doi.org/10.1016/j.oceaneng.2026.126755.
 
@@ -758,17 +839,19 @@ decoding network for vessel trajectory prediction. Ocean Eng. 367, 127938. https
 
 Zhang, P., Yang, T., Yang, D., Jiang, N., Du, K., Yang, M., 2026. Spatially constrained memory-augmented vessel
 trajectory prediction in complex nearshore waters. ISPRS Int. J. Geo-Inf. 15, 506. https://doi.org/10.3390/ijgi15110506.
+
 <!--
 ## Remaining before this section is final
 
 - [x] Tables 2, 4, 5, 6 and 7 checked against `paper_tables.py` v0.4.
 - [x] Two Φ3 validation values (Table 5, footnote 4): the ceiling file averages Φ3 seeds 0–5, the switch seeds 0–2
       (`reports/phase3_rtx`, checked 2026-12-13).
-- [ ] Table 1 (data, `paper_tables.py` T1) belongs in Section 3, not yet drafted.
-- [ ] Check the EnvShip-side details of §4.1 (minute grid → 20 s interpolation cost, `minute_grid_interp_cost` in the
-      result JSONs).
+- [x] Table 1 (data, `paper_tables.py` T1) in Section 3.3 (T1 v0.5, server run 2026-12-13).
+- [x] EnvShip minute grid → 20 s interpolation cost in Section 3.4 (`minute_grid_interp_cost`, server 2026-12-14).
 - [x] Figures F3, F4, F6 (`paper_figures.py` v0.1, 2026-12-13).
-- [ ] Figures F1 (architecture), F2 (map), F5 (example trajectories: needs stored predictions, GPU inference).
+- [x] Figures F1 (architecture, `paper_figures.py` v0.5), F2 (map, `paper_map.py` v0.1), F5 (example trajectories,
+      `paper_examples.py` v0.7), checked visually 2026-12-14.
+- [ ] Confirm with the supervisor (when the draft is ready): affiliation, his CRediT roles, corresponding author, the acknowledgement of the GPU server.
 - [ ] Rerun the literature search for EnvShip results before submission (§12.21).
 
 (Table numbers in this checklist are the old draft numbers: old Table 5 = new Table 6, old 4 = 2, old 2 = 3,

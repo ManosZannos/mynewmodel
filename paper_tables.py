@@ -28,7 +28,7 @@ import pandas as pd
 
 import phase5_final as F5
 
-VERSION = "paper-tables-v0.5"      # v0.5: T1 period, area and stage-A counts (as the dataset tables of OE papers); v0.4: T5 Phase 3 final of the switch judge, T6b lr sweep, T7 multimodal; v0.3: spec §12.22 builds, T4 knn_mean / month / stale-memory rows; v0.2: T5, T6
+VERSION = "paper-tables-v0.6"      # v0.6: T2 labels name the source-removal pool of EnvShip Table 5; v0.5: T1 period, area and stage-A counts (as the dataset tables of OE papers); v0.4: T5 Phase 3 final of the switch judge, T6b lr sweep, T7 multimodal; v0.3: spec §12.22 builds, T4 knn_mean / month / stale-memory rows; v0.2: T5, T6
 SOURCES = ("dma", "noaa", "piraeus", "norway")
 BUILDS = ("sf_2025-03_4f1af1af", "socal_2025-03_b19c45d7", "houston_2025-03_7bfeb419",          # [1] = SoCal (training)
           "nynj_2025-03_e1f297e0", "miss_2025-03_84fad9f6",
@@ -37,8 +37,8 @@ BUILDS = ("sf_2025-03_4f1af1af", "socal_2025-03_b19c45d7", "houston_2025-03_7bfe
 # EnvShip arXiv 2606.15240 v2 (Table 3, §5.1, Table 5) and the authors' HF model card (not peer-reviewed), spec §12.21
 PUBLISHED = {  # source: (best paper ADE, its model, paper DR or None, HF card EnvShip-PhysFuse ADE)
     "dma": (85.5, "LSTM + SDF (T3)", 91.6, 78.74),
-    "noaa": (91.7, "TCN, multi-source (T5)", 106.5, 97.12),
-    "piraeus": (142.1, "LSTM + SDF, multi-source (T5)", None, 139.82),
+    "noaa": (91.7, "TCN, trained without Piraeus (T5)", 106.5, 97.12),
+    "piraeus": (142.1, "LSTM + SDF, trained without Norway (T5)", None, 139.82),
     "norway": (108.4, "Dead Reckoning (§5.1)", 108.4, 106.61),
 }
 TABLE3_COLS = ("ADE", "FDE", "ADE_3min", "ADE_6min", "ADE_easy", "ADE_medium", "ADE_hard",

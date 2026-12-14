@@ -1264,6 +1264,9 @@ def test_paper_tables_from_result_files():
         r = t2.iloc[0]
         assert list(t2["source"]) == ["noaa"] and r["memory ADE"] == "82.00 ± 2.00" and r["M0 ADE"] == "96.00 ± 1.00"
         assert r["vs best paper"] == f"{100 * (82.0 / 91.7 - 1):+.1f}%" and r["memory / DR"] == round(82.0 / 103.65, 3)
+        # v0.6: 91.7 and 142.1 are LOSO rows of EnvShip Table 5 (without Piraeus / without Norway), not "multi-source"
+        assert PT.PUBLISHED["noaa"][1] == "TCN, trained without Piraeus (T5)"
+        assert PT.PUBLISHED["piraeus"][1] == "LSTM + SDF, trained without Norway (T5)"
         rng = np.random.default_rng(1)
         n, seeds = 200, [0, 1, 2]
         df = pd.DataFrame({"window_id": np.arange(n), "mmsi": np.repeat(np.arange(20), 10), "tier_cv": "easy",
