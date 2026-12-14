@@ -1446,7 +1446,7 @@ def test_paper_map_memory_positions():
 
 
 def test_paper_examples_selection_and_frame():
-    """paper_examples v0.3 (Fig. 3): panels chosen by rule (median switch − Φ3 per region on covered hard windows of
+    """paper_examples v0.4 (Fig. 3): panels chosen by rule (median switch − Φ3 per region on covered hard windows of
     the primary set, q0.9 over regions, median Φ3 FDE of uncovered windows); to_frame reproduces the loader frame;
     neighbour paths with uniform weights equal knn_mean; a 1 m FDE mismatch stops; PNG ≥ 7480 px at 1000 dpi with
     panel letters only. Fails before: no paper_examples."""
@@ -1468,9 +1468,9 @@ def test_paper_examples_selection_and_frame():
     r2 = np.array([-50, -30, -20, -10, 5, 40], float)       # window 100 (seen) dropped
     assert sel.loc[1, "window_id"] == 100 + 1 + int(np.argmin(np.abs(r2 - np.median(r2))))
     assert sel.loc[2, "window_id"] in (6, 106) and sel.loc[3, "window_id"] in (7, 8, 107, 108)
-    # v0.3: the models run on the windows and batches of their evaluation, so 5 mm passes and 4.5 cm stops
-    PE.check_fde("x", np.zeros((1, LD.PRED, 2)), np.ones((1, LD.PRED, 2)), [np.sqrt(2) + 0.005])
-    for err in (0.045, 1.0):
+    # v0.4: TF32 noise of the GPU (0.47 m seen) passes, a different checkpoint (metres) stops
+    PE.check_fde("x", np.zeros((1, LD.PRED, 2)), np.ones((1, LD.PRED, 2)), [np.sqrt(2) + 0.47], [np.sqrt(2) + 30])
+    for err in (1.5, 30.0):
         try:
             PE.check_fde("x", np.zeros((1, LD.PRED, 2)), np.ones((1, LD.PRED, 2)), [np.sqrt(2) + err])
             raise RuntimeError(f"mismatch of {err} m not detected")

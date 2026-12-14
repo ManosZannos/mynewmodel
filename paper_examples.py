@@ -33,11 +33,14 @@ import paper_figures as PF
 import phase3 as P3
 import phase5_ceiling as C
 
-VERSION = "paper-examples-v0.3"   # v0.3: each model on the set and batches of its evaluation, tolerance back to 0.01 m
+VERSION = "paper-examples-v0.4"   # v0.4: tolerance 1 m, deviations logged next to the seed 0 − seed 1 difference
+                                  # v0.3: each model on the set and batches of its evaluation (0.47 m remained)
                                   # v0.2: tolerance 0.1 m (a few windows alone change the GPU kernels: 0.045 m, then 0.17 m)
 CLEAN = ("sf_2025-03_4f1af1af", "hrd_2025-03_c5559873", "fla_2025-03_d9544484", "pnw_2025-03_9eba75fa")
-# the predictions are recomputed on the same windows and batches as the evaluation, so they must match closely
-SEED, Q_LOSS, TOL_M, TOL_G = 0, 0.9, 0.01, 1e-4
+# cuDNN convolutions run in TF32 by default on this GPU (10-bit mantissa, ~5e-4 relative), and the kernel choice is
+# not fixed between runs: 0.045, 0.17 and 0.47 m were seen on FDEs of 500–650 m, even with the batches of the
+# evaluation. Another checkpoint differs by metres to hundreds of metres per window; the log prints both.
+SEED, Q_LOSS, TOL_M, TOL_G = 0, 0.9, 1.0, 1e-2
 ARMS = (("switch", PF.C1, "switch (final model)"), ("final", PF.C2, "Φ3"), ("lstm", PF.C3, "LSTM"))
 
 
@@ -71,7 +74,8 @@ def select(dfs, s=SEED):
     v = unc[f"fde_final_s{s}"]
     rows.append({**_nearest(unc, v, v.median()).to_dict(), "rule": "median, uncovered"})
     keep = ["build", "window_id", "rule", "tier_cv", f"n_nb_s{s}", f"g_s{s}"] + [f"fde_{k}_s{s}" for k, _, _ in ARMS]
-    out = pd.DataFrame(rows)[keep].reset_index(drop=True)
+    out = pd.DataFrame(rows)
+    out = out[keep + [f"fde_{k}_s{s + 1}" for k, _, _ in ARMS if f"fde_{k}_s{s + 1}" in out]].reset_index(drop=True)
     return out.astype({"window_id": int})
 
 
@@ -105,9 +109,14 @@ def rows_of(all_ids, ids):
     return r
 
 
-def check_fde(name, pred, fut, expected):
+def check_fde(name, pred, fut, expected, other=None):
+    """FDE of pred must equal the evaluated FDE within TOL_M; other (next seed) is printed as the scale of a
+    different checkpoint."""
     got = BL.errors(pred, fut)[1]
-    bad = np.abs(got - np.asarray(expected, float)) > TOL_M
+    dev = np.abs(got - np.asarray(expected, float))
+    print(f"  {name}: |FDE − evaluated| max {dev.max():.3f} m"
+          + ("" if other is None else f" | |seed 0 − seed 1| min {np.abs(np.asarray(expected) - np.asarray(other)).min():.1f} m"))
+    bad = dev > TOL_M
     if bad.any():
         raise AssertionError(f"{name}: FDE {got[bad]} ≠ {np.asarray(expected)[bad]} of the final parquet")
     return got
@@ -166,7 +175,7 @@ def predict_build(b, sel, res_args, agree_model, s=SEED):
     order = rows_of(ids, sel["window_id"].to_numpy())
     sel_o = sel.set_index("window_id").loc[ids]
     for name in ("final", "lstm", "switch"):
-        check_fde(f"{b} {name}", out[name], e["fut"], sel_o[f"fde_{name}_s{s}"])
+        check_fde(f"{b} {name}", out[name], e["fut"], sel_o[f"fde_{name}_s{s}"], sel_o.get(f"fde_{name}_s{s + 1}"))
     if not np.allclose(g, sel_o[f"g_s{s}"].to_numpy(), atol=TOL_G):
         raise AssertionError(f"{b}: gate {g} ≠ {sel_o[f'g_s{s}'].to_numpy()}")
     w = LD._read_tab(Path(b) / "stageB" / "windows.parquet").set_index("window_id").loc[e["meta"]["window_id"]]
