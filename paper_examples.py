@@ -12,7 +12,10 @@ paper_examples.py — Fig. 3 του paper (blueprint F5): παραδείγματ
             final_*.json) σε όλα τα headline του test, όπως το phase5_final.py· agree (--agree_model, μνήμη της περιοχής)
             σε όλο το test, όπως το phase5.py --load_model· μετά μόνο τα επιλεγμένα. Γείτονες R_j, βάρη a_j (hook στο att).
             Το FDE κάθε μοντέλου πρέπει να ισούται (0.01 m) με το fde_*_s0 του parquet, αλλιώς σταματά.
-  πλαίσιο   του loader: μέτρα ανατολικά / βόρεια από την τελευταία αναφορά ≤ t0· ξηρά (OSM land polygons) στο ίδιο πλαίσιο.
+  πλαίσιο   του loader: μέτρα ανατολικά / βόρεια από την τελευταία αναφορά ≤ t0.
+  ξηρά      (v0.5) η γεωμετρία του σταδίου Γ της περιοχής (land polygons ΜΕΙΟΝ τα πολύγωνα νερού του Geofabrik, cache
+            prepared_<key>.parquet του φακέλου OSM), με τις τρύπες της· έλεγχος: κανένα σημείο του πραγματικού μέλλοντος
+            βαθύτερα από 25 m μέσα στην ξηρά (το QC ακτής του σταδίου Β).
 
     python paper_examples.py --agree_model reports/phase5_agree/<tag>_s0.pt
         # → reports/paper/figures/F5_examples.png, F5_examples.csv, F5_examples.npz
@@ -33,7 +36,8 @@ import paper_figures as PF
 import phase3 as P3
 import phase5_ceiling as C
 
-VERSION = "paper-examples-v0.4"   # v0.4: tolerance 1 m, deviations logged next to the seed 0 − seed 1 difference
+VERSION = "paper-examples-v0.5"   # v0.5: land of stage C (rivers and docks cut out) drawn with its holes
+                                  # v0.4: tolerance 1 m, deviations logged next to the seed 0 − seed 1 difference
                                   # v0.3: each model on the set and batches of its evaluation (0.47 m remained)
                                   # v0.2: tolerance 0.1 m (a few windows alone change the GPU kernels: 0.045 m, then 0.17 m)
 CLEAN = ("sf_2025-03_4f1af1af", "hrd_2025-03_c5559873", "fla_2025-03_d9544484", "pnw_2025-03_9eba75fa")
@@ -190,18 +194,61 @@ def predict_build(b, sel, res_args, agree_model, s=SEED):
     nbrs = neighbour_paths(p, bank["body"], k)
     return [{"obs": e["pos"][i][avail[i]].astype(float), "fut": e["fut"][i].astype(float),
              "pred": {n: out[n][i] for n, _, _ in ARMS}, "nbrs": nbrs[i][valid[i]], "a": a[i][valid[i]],
-             "geo": (plat[i], plon[i], lat_first[i]), "window_id": int(e["meta"]["window_id"].iloc[i])}
+             "geo": (plat[i], plon[i], lat_first[i]), "window_id": int(e["meta"]["window_id"].iloc[i]),
+             "fut_latlon": (x["lat"].to_numpy(float)[ix[i, LD.OBS:]], x["lon"].to_numpy(float)[ix[i, LD.OBS:]])}
             for i in order]
 
 
-def land_rings(osm_dir, geo, half_m):
-    """OSM land polygons around a window, in its loader frame (m)."""
-    import paper_map as PM
+def stage_c_land(build, osm_root):
+    """Land of stage C for a build (projected, metres) and its projection: the cached geometry that the shore
+    features and the on-land QC used (land polygons minus the Geofabrik water polygons)."""
+    import shapely
+    import stageC_shore as SC
+    meta = json.loads((Path(BL.shore_dir_of(build)) / "stageC_meta.json").read_text(encoding="utf-8"))
+    osm_dir = str(Path(osm_root) / meta["osm_date"])
+    cache = Path(osm_dir) / f"prepared_{SC.cache_key(meta['core_bbox'], meta['config'], osm_dir)}.parquet"
+    c = pd.read_parquet(cache)
+    land = shapely.from_wkb(c.loc[c["kind"] == "land", "wkb"].iloc[0])
+    b = meta["core_bbox"]
+    return land, SC.make_transformer(0.5 * (b[1] + b[3]), 0.5 * (b[0] + b[2]))
+
+
+def land_panel(land, tr, geo, half_m):
+    """Polygons of the stage C land around a window, each as [exterior, *holes] in the loader frame (m)."""
+    import shapely
     plat, plon, lat_first = geo
     dlat = np.degrees(half_m / LD.R_EARTH)
     dlon = np.degrees(half_m / (LD.R_EARTH * np.cos(np.radians(plat))))
-    rings = PM.land_polygons(osm_dir, (plon - dlon, plat - dlat, plon + dlon, plat + dlat), 0.0)
-    return [np.stack(to_frame(r[:, 1], r[:, 0], plat, plon, lat_first), axis=1) for r in rings]
+    xs, ys = tr.transform(np.array([plon - dlon, plon + dlon, plon - dlon, plon + dlon]),
+                          np.array([plat - dlat, plat - dlat, plat + dlat, plat + dlat]))
+    g = shapely.clip_by_rect(land, min(xs), min(ys), max(xs), max(ys))
+    inv = lambda c: np.column_stack(to_frame(*tr.transform(c[:, 0], c[:, 1], direction="INVERSE")[::-1],
+                                             plat, plon, lat_first))
+    out = []
+    for poly in shapely.get_parts(g):
+        if shapely.get_type_id(poly) != 3 or shapely.is_empty(poly):
+            continue
+        out.append([inv(shapely.get_coordinates(poly.exterior))] +
+                   [inv(shapely.get_coordinates(r)) for r in poly.interiors])
+    return out
+
+
+def future_on_land(land, tr, lat, lon, tau_m=25.0):
+    """Points of the ground truth deeper than tau_m inside the stage C land (0 after the shore QC of stage B)."""
+    import shapely
+    px, py = tr.transform(lon, lat)
+    inside = shapely.contains_xy(land, px, py)
+    if not inside.any():
+        return 0
+    return int((shapely.distance(shapely.points(px[inside], py[inside]), shapely.boundary(land)) > tau_m).sum())
+
+
+def oriented(rings):
+    """[exterior, *holes] with the exterior counter-clockwise and the holes clockwise: matplotlib fills with the
+    non-zero winding rule, so a hole with the orientation of its exterior would be filled."""
+    def area(r):
+        return 0.5 * float(np.sum(r[:, 0] * np.roll(r[:, 1], -1) - np.roll(r[:, 0], -1) * r[:, 1]))
+    return [r if (area(r) > 0) == (i == 0) else r[::-1] for i, r in enumerate(rings)]
 
 
 def extent(panel, margin=0.15, min_half=500.0):
@@ -216,13 +263,16 @@ def extent(panel, margin=0.15, min_half=500.0):
 def plot_examples(panels, path):
     """panels: list of dicts from predict_build (+ "land": rings in the frame, optional)."""
     import matplotlib.pyplot as plt
-    from matplotlib.collections import PolyCollection
+    from matplotlib.patches import PathPatch
+    from matplotlib.path import Path as MPath
     from matplotlib.lines import Line2D
     fig, axes = plt.subplots(2, 3, figsize=PF._size(PF.FULL_MM, 140), dpi=PF.DPI)
     for k, (ax, pn) in enumerate(zip(axes.ravel(), panels)):
         (cx, cy), h = extent(pn)
-        if pn.get("land"):
-            ax.add_collection(PolyCollection(pn["land"], facecolor="#d9d9d9", edgecolor="none", zorder=0))
+        for rings in pn.get("land") or []:                # holes (rivers, docks) stay water
+            shape = MPath.make_compound_path(*(MPath(np.vstack([r, r[:1]]), closed=True)     # closed=True drops the last vertex
+                                               for r in oriented(rings)))
+            ax.add_patch(PathPatch(shape, facecolor="#d9d9d9", edgecolor="none", zorder=0, fill=True))
         for r, w in zip(pn["nbrs"], pn["a"] / max(pn["a"].max(initial=0), 1e-12)):
             ax.plot(*np.vstack([[0, 0], r]).T, color=PF.INK2, linewidth=0.5, alpha=0.25 + 0.6 * w, zorder=1)
         ax.plot(*pn["obs"].T, color=PF.INK, linewidth=1.0, marker="o", markersize=1.5, zorder=3)
@@ -260,7 +310,7 @@ def main(argv=None):
     ap.add_argument("--agree_model", required=True, help="checkpoint of phase5_agree.py, seed 0 (as in the final)")
     ap.add_argument("--dataset_root", default="dataset")
     ap.add_argument("--final_dir", default="reports/phase5_final_paper")
-    ap.add_argument("--osm_dir", default="data/osm/2026-12-10")
+    ap.add_argument("--osm_root", default="data/osm", help="folder of the OSM snapshots (stage C meta gives the date)")
     ap.add_argument("--out_dir", default="reports/paper/figures")
     a = ap.parse_args(argv)
     import matplotlib
@@ -273,9 +323,15 @@ def main(argv=None):
         for pn in predict_build(str(Path(a.dataset_root) / b), g, args, a.agree_model):
             panels[(b, pn["window_id"])] = pn
     ordered = [panels[(b, w)] for b, w in zip(sel["build"], sel["window_id"])]
-    for pn in ordered:
+    lands = {b: stage_c_land(str(Path(a.dataset_root) / b), a.osm_root) for b in dict.fromkeys(sel["build"])}
+    for b, w, pn in zip(sel["build"], sel["window_id"], ordered):
+        land, tr = lands[b]
         (cx, cy), h = extent(pn)
-        pn["land"] = land_rings(a.osm_dir, pn["geo"], 1.5 * (h + np.hypot(cx, cy)))
+        pn["land"] = land_panel(land, tr, pn["geo"], 1.5 * (h + np.hypot(cx, cy)))
+        deep = future_on_land(land, tr, *pn["fut_latlon"])
+        print(f"  {b} {w}: {len(pn['land'])} land polygons, ground truth > 25 m on land: {deep}")
+        if deep:
+            raise AssertionError(f"{b} {w}: ground truth on land — the land is not in the right place")
     out = Path(a.out_dir)
     out.mkdir(parents=True, exist_ok=True)
     sel.assign(panel=[f"({chr(97 + i)})" for i in range(len(sel))]).to_csv(out / "F5_examples.csv", index=False)

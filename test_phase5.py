@@ -1518,6 +1518,16 @@ def test_paper_examples_selection_and_frame():
         with Image.open(d / "ex.png") as im:
             assert im.width >= 7480 and round(im.info["dpi"][0]) >= 1000
         assert not fig._suptitle and [a.get_title(loc="left") for a in fig.axes] == [f"({c})" for c in "abcdef"]
+        # v0.5: land drawn with its holes (a river cut out of the land stays water)
+        sq = lambda r: np.array([[-r, -r], [r, -r], [r, r], [-r, r]], float)
+        fig = PE.plot_examples([{**pn, "land": [[sq(5000.0), sq(150.0)]]}] * 6, d / "hole.png")   # same orientation
+        with Image.open(d / "hole.png") as im:
+            rgb = np.asarray(im.convert("RGB"))
+        ax = fig.axes[0]
+        for (xm, ym), water in (((-100.0, 100.0), True), ((ax.get_xlim()[0] + 50, ax.get_ylim()[0] + 50), False)):
+            px, py = ax.transData.transform((xm, ym))
+            c = rgb[int(round(rgb.shape[0] - py)), int(round(px))]
+            assert (c.min() > 245) == water, (xm, ym, c)
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
