@@ -1445,6 +1445,124 @@ def test_paper_map_memory_positions():
         shutil.rmtree(d, ignore_errors=True)
 
 
+def test_paper_examples_selection_and_frame():
+    """paper_examples v0.1 (Fig. 3): panels chosen by rule (median switch − Φ3 per region on covered hard windows of
+    the primary set, q0.9 over regions, median Φ3 FDE of uncovered windows); to_frame reproduces the loader frame;
+    neighbour paths with uniform weights equal knn_mean; a 1 m FDE mismatch stops; PNG ≥ 7480 px at 1000 dpi with
+    panel letters only. Fails before: no paper_examples."""
+    import paper_examples as PE
+    s = PE.SEED
+    dfs = {}
+    for b, base in (("r1", 0.0), ("r2", 100.0)):
+        n = 9
+        df = pd.DataFrame({"window_id": np.arange(n) + (0 if b == "r1" else 100), "tier_cv": ["hard"] * 7 + ["easy"] * 2,
+                           "covered": ["yes"] * 7 + ["no"] * 2, "seen_mmsi": 0})
+        df[f"fde_final_s{s}"] = 500.0 + base + np.arange(n)
+        df[f"fde_switch_s{s}"] = df[f"fde_final_s{s}"] + np.array([-90, -50, -30, -20, -10, 5, 40, 0, 0], float)
+        df[f"fde_lstm_s{s}"], df[f"g_s{s}"], df[f"n_nb_s{s}"] = 600.0, 0.5, np.where(df["covered"] == "yes", 3, 0)
+        dfs[b] = df
+    dfs["r2"].loc[0, "seen_mmsi"] = 1                       # primary set of r2: unseen vessels only
+    sel = PE.select(dfs)
+    assert list(sel["rule"].str.split(",").str[0]) == ["median", "median", f"q{PE.Q_LOSS:g}", "median"]
+    assert sel.loc[0, "window_id"] == 3                     # r1 diffs −90 … 40: median −20
+    r2 = np.array([-50, -30, -20, -10, 5, 40], float)       # window 100 (seen) dropped
+    assert sel.loc[1, "window_id"] == 100 + 1 + int(np.argmin(np.abs(r2 - np.median(r2))))
+    assert sel.loc[2, "window_id"] in (6, 106) and sel.loc[3, "window_id"] in (7, 8, 107, 108)
+    try:
+        PE.check_fde("x", np.zeros((1, LD.PRED, 2)), np.ones((1, LD.PRED, 2)), [np.sqrt(2) + 1.0])
+        raise RuntimeError("mismatch not detected")
+    except AssertionError:
+        pass
+    d = Path(tempfile.mkdtemp())
+    try:
+        P5, ev, p = _model_build(d)
+        x = LD.load_rows(str(d), C.BL.shore_dir_of(str(d)))
+        w = LD._read_tab(d / "stageB" / "windows.parquet").set_index("window_id").loc[ev["meta"]["window_id"]]
+        ix = LD.window_rows(x, w.reset_index())
+        plat, plon = x["P_LAT"].to_numpy(float)[ix[:, LD.OBS - 1]], x["P_LON"].to_numpy(float)[ix[:, LD.OBS - 1]]
+        fx, fy = PE.to_frame(x["lat"].to_numpy(float)[ix[:, LD.OBS:]], x["lon"].to_numpy(float)[ix[:, LD.OBS:]],
+                             plat[:, None], plon[:, None], x["lat"].to_numpy(float)[ix[:, :1]])
+        assert np.abs(np.stack([fx, fy], -1) - ev["fut"]).max() < 0.01
+        k = C.CFG["k"]
+        bank = np.load(d / "stageF" / "bank.npz")
+        paths = PE.neighbour_paths(p, bank["body"], k)
+        ixf = np.load(d / "stageF" / "index.npz")
+        r = np.searchsorted(ixf["window_id"], ev["meta"]["window_id"].to_numpy())
+        nb = ixf["nb"][r]
+        has = (nb >= 0).any(1)
+        assert has.any()
+        q = {"th": ixf["th"][r].astype(float), "speed": ixf["speed"][r].astype(float), "fut": ev["fut"].astype(float),
+             "p0": (p["cv"][:, 1] - p["cv"][:, 0]) * (ev["meta"]["p_age_s"].to_numpy() / 60.0)[:, None]}
+        qi, mj = np.nonzero(nb >= 0)
+        knn, _ = C.knn_predict(q, {"body": bank["body"].astype(float), "speed": bank["speed"].astype(float)},
+                               qi, nb[qi, mj], p["cv"])
+        assert np.allclose(np.nanmean(paths[has], axis=1), knn[has], atol=0.5)
+        assert np.isnan(paths[nb < 0]).all()
+        import matplotlib
+        matplotlib.use("Agg")
+        from PIL import Image
+        rng = np.random.default_rng(0)
+        fut = np.cumsum(np.full((LD.PRED, 2), 50.0), 0)
+        pn = {"obs": -fut[::-1][:LD.OBS], "fut": fut, "nbrs": fut[None] + rng.normal(0, 20, (3, LD.PRED, 2)),
+              "a": np.array([0.2, 0.3, 0.5]), "pred": {n: fut * 1.1 for n, _, _ in PE.ARMS}}
+        fig = PE.plot_examples([pn] * 6, d / "ex.png")
+        with Image.open(d / "ex.png") as im:
+            assert im.width >= 7480 and round(im.info["dpi"][0]) >= 1000
+        assert not fig._suptitle and [a.get_title(loc="left") for a in fig.axes] == [f"({c})" for c in "abcdef"]
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_paper_figures_f1_architecture():
+    """paper_figures v0.4, plot_f1 (Fig. 2): thresholds come from the code (a change of phase5_ceiling.CFG changes the
+    figure); every box text lies inside its box; no text overlaps another text or a foreign box; no connector passes
+    through a box; PNG ≥ 7480 px at 1000 dpi, no title. Fails before: no plot_f1."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import paper_figures as PF
+    from matplotlib.patches import FancyBboxPatch
+    from PIL import Image
+    t = PF.f1_texts()
+    assert "≤ 250 m" in t["ret"] and "22.5°" in t["ret"] and "≤ 1.5" in t["ret"] and "24 h" in t["ret"]
+    assert "16 neighbours" in t["nbs"] and "25%" in t["train"] and "16 sectors" in t["switch"]
+    old = C.CFG["radius_m"]
+    try:
+        C.CFG["radius_m"] = 300.0
+        assert "≤ 300 m" in PF.f1_texts()["ret"]
+    finally:
+        C.CFG["radius_m"] = old
+    d = Path(tempfile.mkdtemp())
+    try:
+        fig = PF.plot_f1(d / "f1.png")
+        with Image.open(d / "f1.png") as im:
+            assert im.width >= 7480 and round(im.info["dpi"][0]) >= 1000
+        assert not fig.texts and not fig._suptitle
+        ax = fig.axes[0]
+        from matplotlib.backends.backend_agg import FigureCanvasAgg
+        r = FigureCanvasAgg(fig).get_renderer()
+        boxes = {p.get_gid(): p.get_window_extent(r) for p in ax.patches if isinstance(p, FancyBboxPatch)}
+        assert set(boxes) == set(PF.F1_BOX)
+        tx = [(x.get_gid(), x.get_window_extent(r)) for x in ax.texts if x.get_text()]
+        for i, (g, e) in enumerate(tx):
+            for g2, e2 in tx[i + 1:]:
+                assert not e.overlaps(e2), f"texts of {g} and {g2} overlap"
+            for name, b in boxes.items():
+                if name == g:
+                    assert b.x0 < e.x0 and e.x1 < b.x1 and b.y0 < e.y0 and e.y1 < b.y1, f"text out of box {g}"
+                else:
+                    assert not e.overlaps(b), f"text of {g} overlaps box {name}"
+        eps = 0.3                                                # mm: endpoints may touch a box edge
+        for pts, _, _ in PF.F1_LINKS:
+            for (x0, y0), (x1, y1) in zip(pts[:-1], pts[1:]):
+                for s in np.linspace(0, 1, 50):
+                    x, y = x0 + s * (x1 - x0), y0 + s * (y1 - y0)
+                    for name, (bx, by, bw, bh, _) in PF.F1_BOX.items():
+                        assert not (bx + eps < x < bx + bw - eps and by + eps < y < by + bh - eps), \
+                            f"connector {pts} crosses box {name}"
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def test_paper_figures_data_and_png():
     """paper_figures: F3 relative gain = (agree − M0) / M0 on EnvShip (ADE) and switch − Φ3 / Φ3 on our regions (FDE,
     primary set, clean flag by region); F4 keeps numeric N and takes the lowest fine-tuning FDE over the lr judges;

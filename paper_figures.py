@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """
 paper_figures.py — σχήματα του paper από τα αρχεία αποτελεσμάτων (docs/paper_blueprint.md §4), PNG. Κανένα νούμερο με
-το χέρι. Μέσα στην εικόνα μόνο άξονες, υπόμνημα και γράμματα πάνελ· οι λεζάντες είναι στο docs/paper/results.md. Τα F1 (διάγραμμα), F2 (χάρτης) και F5 (παραδείγματα τροχιών, θέλουν προβλέψεις) δεν είναι εδώ.
+το χέρι. Μέσα στην εικόνα μόνο άξονες, υπόμνημα και γράμματα πάνελ· οι λεζάντες είναι στο docs/paper/results.md. Το F2 (χάρτης) είναι στο paper_map.py· το F5 (παραδείγματα τροχιών, θέλουν προβλέψεις) δεν είναι εδώ.
+
+  F1  αρχιτεκτονική του agree και διακόπτης κάλυψης (Fig. 2)· κατώφλια από τον κώδικα, χωρίς δεδομένα
 
   F3  κέρδος έναντι κάλυψης μνήμης (περιγραφικό): EnvShip μνήμη − M0 (% ADE), δικές μας περιοχές διακόπτης − Φ3 (% FDE)
   F4  ποσότητα δεδομένων (val): μνήμη / fine-tuning στο καλύτερο lr / από την αρχή ανά N, Houston / miss / nynj
   F6  g στα καλυμμένα παράθυρα (val), κανονική έναντι ανακατεμένης μνήμης, ανά tier, στις 3 περιοχές μεταφοράς
 
     python paper_figures.py            # → reports/paper/figures/F*.png και F*.csv (τα δεδομένα κάθε σχήματος)
+    python paper_figures.py --only_f1  # μόνο το F1 (τρέχει και τοπικά)
 """
 from __future__ import annotations
 
@@ -22,8 +25,9 @@ import pandas as pd
 import paper_tables as PT
 import phase5_final as F5
 
-VERSION = "paper-figures-v0.3"   # v0.2: no titles or notes inside the figures (captions go in the text), panels (a), (b), …
+VERSION = "paper-figures-v0.4"   # v0.2: no titles or notes inside the figures (captions go in the text), panels (a), (b), …
                                  # v0.3: Guide for Authors sizes: drawn at final width, PNG at 1000 dpi; full names
+                                 # v0.4: F1 architecture diagram
 S = PT.BUILDS[1]                                  # SoCal (training)
 CLEAN = ("sf", "hrd", "fla", "pnw", "sf 2025-12")  # clean tests (spec §12.21, §12.22)
 TRANSFER = ("houston_2025-03_7bfeb419", "nynj_2025-03_e1f297e0", "miss_2025-03_84fad9f6")
@@ -123,6 +127,84 @@ def _style(ax):
     ax.tick_params(colors=INK2, labelsize=FS_SMALL)
 
 
+def f1_texts(gap_h=24.0):
+    """Text of the architecture boxes; thresholds read from the code (phase5_ceiling.CFG, phase5_agree.CORRUPT,
+    stageD_field.DEFAULTS), gap_h = the --gap_h default of stageF_memory.py."""
+    import phase5_agree as A
+    import phase5_ceiling as C
+    import stageD_field as D
+    c = C.CFG
+    return {
+        "obs": "Observed AIS track\nlast 10 min, 1 min grid",
+        "tcn": "TCN encoder",
+        "phys": "Physics head\n(M0 output layer)",
+        "mem": "Memory of the region\ntraining windows:\nfuture, past, speed",
+        "ret": (f"Retrieval\ndistance ≤ {c['radius_m']:g} m\n|Δcourse| ≤ {c['course_deg']:g}°\n"
+                f"speed ratio ≤ {c['speed_ratio']:g}\nended ≥ {gap_h:g} h before $t_0$\nanother vessel"),
+        "nbs": (f"$k$ ≤ {c['k']} neighbours\nfuture $R_j$ in the query frame\n"
+                "$d$, Δcourse, ln $r$\npast disagreement $m_j$"),
+        "nmlp": "Neighbour MLP\nsoftmax weights $a_j$",
+        "gate": "Gate MLP\n$g = \\sigma(\\cdot)$",
+        "mix": "$\\hat{y} = g\\,\\hat{y}_{\\mathrm{mem}}$\n$+\\,(1-g)\\,\\hat{y}_{\\mathrm{phys}}$",
+        "train": (f"Training only: {100 * A.CORRUPT:g}% of the covered windows\n"
+                  "receive the neighbours of another window"),
+        "switch": ("Coverage switch (final model): a window with at least one neighbour uses the model above; a window "
+                   f"without\nneighbours uses Φ3, the M0 with a polar field of {D.DEFAULTS['K']} sectors "
+                   "(time to land, traffic habit of the region)"),
+    }
+
+
+# box: (x, y, width, height) in mm, colour; the axes span the figure, so one data unit is one millimetre
+F1_W, F1_H = FULL_MM, 100
+F1_BOX = {"obs": (2, 80, 30, 16, INK2), "tcn": (38, 82, 34, 12, INK2), "phys": (120, 82, 28, 12, C2),
+          "mem": (2, 36, 30, 20, C1), "ret": (38, 30, 34, 32, C1), "nbs": (76, 33, 38, 26, C1),
+          "nmlp": (120, 36, 28, 16, C1), "gate": (120, 62, 28, 12, C3), "mix": (156, 58, 32, 20, INK),
+          "train": (76, 14, 72, 12, INK2), "switch": (2, 1, 186, 10, INK2)}
+# connectors: polyline (mm), arrow at the last point, optional label (text, x, y), dashed
+F1_LINKS = [([(32, 88), (38, 88)], None, False), ([(72, 88), (120, 88)], ("$h$", 96, 89.5), False),
+            ([(117, 88), (117, 68), (120, 68)], None, False), ([(117, 68), (117, 48), (120, 48)], None, False),
+            ([(32, 84), (35, 84), (35, 56), (38, 56)], None, False), ([(32, 46), (38, 46)], None, False),
+            ([(72, 46), (76, 46)], None, False), ([(114, 42), (120, 42)], None, False),
+            ([(134, 52), (134, 62)], ("$e_j$, $m_j$", 135.5, 57), False),
+            ([(148, 68), (156, 68)], ("$g$", 152, 69.5), False),
+            ([(148, 44), (172, 44), (172, 58)], ("$\\hat{y}_{\\mathrm{mem}}$", 160, 45.5), False),
+            ([(148, 88), (172, 88), (172, 78)], ("$\\hat{y}_{\\mathrm{phys}}$", 160, 89.5), False),
+            ([(95, 26), (95, 33)], None, True)]
+F1_TINT = {INK2: "#f2f2f2", C1: "#e3effc", C2: "#fde8dc", C3: "#d9f5ee", INK: "white"}
+
+
+def plot_f1(path, gap_h=24.0):
+    """Fig. 2 of the paper (blueprint F1): architecture of agree and the coverage switch. Boxes and texts carry the
+    box name as gid (the test checks that each text stays inside its box and that no connector crosses a box)."""
+    import matplotlib.pyplot as plt
+    from matplotlib.patches import FancyBboxPatch
+    texts = f1_texts(gap_h)
+    fig = plt.figure(figsize=_size(F1_W, F1_H), dpi=DPI)
+    ax = fig.add_axes((0, 0, 1, 1))
+    ax.set_xlim(0, F1_W)
+    ax.set_ylim(0, F1_H)
+    ax.axis("off")
+    for name, (x, y, w, h, col) in F1_BOX.items():
+        ax.add_patch(FancyBboxPatch((x, y), w, h, boxstyle="round,pad=0,rounding_size=1.2", facecolor=F1_TINT[col],
+                                    edgecolor=col, linewidth=0.8, linestyle="--" if name == "train" else "-",
+                                    gid=name))
+        ax.text(x + w / 2, y + h / 2, texts[name], ha="center", va="center", fontsize=FS_SMALL, color=INK,
+                linespacing=1.3, gid=name)
+    for pts, label, dashed in F1_LINKS:
+        xs, ys = zip(*pts)
+        ls = "--" if dashed else "-"
+        ax.plot(xs[:-1] + (xs[-1],), ys, color=INK2, linewidth=0.7, linestyle=ls, solid_capstyle="butt")
+        ax.annotate("", xy=pts[-1], xytext=pts[-2],
+                    arrowprops={"arrowstyle": "-|>,head_length=0.35,head_width=0.18", "color": INK2, "linewidth": 0.7,
+                                "linestyle": ls, "shrinkA": 0, "shrinkB": 0})
+        if label:
+            ax.text(label[1], label[2], label[0], ha="left" if label[0].startswith("$e") else "center", va="bottom"
+                    if label[0] != "$e_j$, $m_j$" else "center", fontsize=FS_SMALL, color=INK)
+    fig.savefig(path)
+    plt.close(fig)
+    return fig
+
+
 def plot_f3(d, path):
     import matplotlib.pyplot as plt
     fig, axes = plt.subplots(1, 2, figsize=_size(FULL_MM, 75), dpi=DPI)
@@ -217,11 +299,16 @@ def main(argv=None):
     ap.add_argument("--step4", default="reports/phase5_agree/judge_step4.json")
     ap.add_argument("--step4_lr", default="reports/phase5_ft_lr*/judge_step4.json")
     ap.add_argument("--out_dir", default="reports/paper/figures")
+    ap.add_argument("--only_f1", action="store_true", help="only the architecture diagram (no result files needed)")
     a = ap.parse_args(argv)
     import matplotlib
     matplotlib.use("Agg")
     out = Path(a.out_dir)
     out.mkdir(parents=True, exist_ok=True)
+    plot_f1(out / "F1_architecture.png")
+    print(f"## F1_architecture ({VERSION}) → {out / 'F1_architecture.png'}\n")
+    if a.only_f1:
+        return {}
     figs = {"F3_gain_vs_coverage": (f3_data(a.envship_dir, a.envship_root, a.final_dir), plot_f3),
             "F4_data_quantity": (f4_data(a.step4, sorted(glob.glob(a.step4_lr)) + [a.step4]), plot_f4),
             "F6_gate_shuffled": (f6_data(a.agree_dir), plot_f6)}

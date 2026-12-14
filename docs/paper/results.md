@@ -52,8 +52,9 @@ Fig. 1. Study areas and density of the memory. (a) The eight 5° × 5° study ar
 California, (c) Houston, (d) New York–New Jersey, (e) Mississippi Delta, (f) San Francisco, (g) Hampton Roads, (h) South
 Florida, and (i) Pacific Northwest, as memory windows per km² on cells of 0.01° (logarithmic scale), with each window
 placed at the end of its observation. The memory of a region is its training split without the vessels used for early
-stopping (Table 1). Land: OpenStreetMap land polygons (OpenStreetMap contributors, 2026). <!-- paper_map v0.1;
-TODO: check against the real figure (labels, empty cells, density range) -->
+stopping (Table 1). Land: OpenStreetMap land polygons (OpenStreetMap contributors, 2026), which do not exclude rivers
+and canals; memory on inland waterways (e.g. the Mississippi and Columbia rivers) is therefore drawn over land.
+<!-- paper_map v0.1, checked 2026-12-14: counts equal Table 1 memory windows in all eight regions, none outside the box -->
 
 ### 3.2 Preprocessing
 
@@ -181,7 +182,7 @@ Phase 3 training protocol (early stopping on 10% of the training vessels). <!-- 
 
 ### 4.4 Coverage switch (final model)
 
-The final model uses agree on covered windows and Φ3 on uncovered ones, with the same seed. Coverage is known at
+The final model uses agree on covered windows and Φ3 on uncovered ones, with the same seed (Fig. 2). Coverage is known at
 prediction time, so the switch has no free parameter. On EnvShip, where no land or habit field is available, the final
 model is agree alone. <!-- §12.18, §12.21 -->
 
@@ -193,7 +194,16 @@ its own training split, following the benchmark protocol. <!-- §12.13, §12.16,
 parameters, read from the checkpoints, are 168,468 for M0, 189,204 for Φ3, 223,380 for the LSTM baseline and 238,230
 for agree. <!-- §12.21 -->
 
-<!-- TODO: Fig. 2 (architecture). -->
+![](../../reports/paper/figures/F1_architecture.png)
+
+Fig. 2. Architecture of the memory model (agree) and the coverage switch. The temporal convolutional network (TCN)
+encoder gives the encoding *h* of the observed track, shared by the physics head and the memory branch. Retrieval
+returns up to *k* neighbours from the memory of the region; *R*<sub>*j*</sub> is the future of neighbour *j* moved into
+the course frame of the query, *d* its distance, Δcourse its course difference, *r* its speed ratio and *m*<sub>*j*</sub>
+its past disagreement (Section 4.3). The neighbour multilayer perceptron (MLP) gives embeddings *e*<sub>*j*</sub> and
+softmax weights *a*<sub>*j*</sub>; the gate *g*, with σ the logistic sigmoid, mixes the memory and physics predictions
+(Eq. (1)). *t*<sub>0</sub>, end of the observation; M0, backbone; Φ3, M0 with the polar land and habit field.
+<!-- paper_figures v0.4 (F1); thresholds read from the code -->
 
 ## 5. Experimental protocol
 
