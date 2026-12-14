@@ -282,7 +282,7 @@ Fig. 3 shows test windows chosen by a fixed rule rather than by hand. In the win
 (panels a–d) the switch is closer to the ground truth than Φ3; in panel (c) the gate is almost closed (*g* = 0.06), so
 the gain there comes from the physics branch of agree rather than from the retrieved trajectories. Panel (e) shows a
 window where the switch is worse than Φ3: the single neighbour receives little weight (*g* = 0.05) and the prediction
-continues at the observed speed while the vessel slows down. <!-- F5_examples.csv, paper_examples v0.5 -->
+continues at the observed speed while the vessel slows down. <!-- F5_examples.csv, paper_examples v0.6 -->
 
 ![](../../reports/paper/figures/F5_examples.png)
 
@@ -293,8 +293,10 @@ over the four regions; (f) Hampton Roads, uncovered window at the median FDE of 
 10 min (switch / Φ3 / LSTM, m) and gate: (a) 518 / 650 / 957, *g* = 0.54; (b) 177 / 323 / 808, *g* = 0.99; (c) 63 /
 202 / 49, *g* = 0.06; (d) 28 / 268 / 63, *g* = 0.80; (e) 1888 / 1441 / 1990, *g* = 0.05; (f) 123 / 123 / 145. Axes in
 km from the last AIS report at *t*<sub>0</sub>; grey, land after removing rivers and docks (Section 3.2); grey lines,
-retrieved neighbours, darker for larger attention weight. LSTM, long short-term memory network.
-<!-- TODO: check (e) and the zoom after paper_examples v0.6; numbers from F5_examples.csv -->
+retrieved neighbours, darker for larger attention weight. Each panel is scaled to the predicted and true futures, so
+the earlier part of the observed track may extend beyond it. LSTM, long short-term memory network.
+<!-- paper_examples v0.6, checked 2026-12-14: FDE reproduced within 0.8 m of the evaluation (seed 0 − seed 1 ≥ 14.7 m),
+no ground-truth point deeper than 25 m on land; numbers from F5_examples.csv -->
 
 ### 6.2 Public benchmark: EnvShip Track A
 
