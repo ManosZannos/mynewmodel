@@ -1468,6 +1468,7 @@ def test_paper_examples_selection_and_frame():
     r2 = np.array([-50, -30, -20, -10, 5, 40], float)       # window 100 (seen) dropped
     assert sel.loc[1, "window_id"] == 100 + 1 + int(np.argmin(np.abs(r2 - np.median(r2))))
     assert sel.loc[2, "window_id"] in (6, 106) and sel.loc[3, "window_id"] in (7, 8, 107, 108)
+    PE.check_fde("x", np.zeros((1, LD.PRED, 2)), np.ones((1, LD.PRED, 2)), [np.sqrt(2) + 0.045])   # v0.2: GPU noise
     try:
         PE.check_fde("x", np.zeros((1, LD.PRED, 2)), np.ones((1, LD.PRED, 2)), [np.sqrt(2) + 1.0])
         raise RuntimeError("mismatch not detected")

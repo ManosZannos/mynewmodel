@@ -10,7 +10,7 @@ paper_examples.py — Fig. 3 του paper (blueprint F5): παραδείγματ
               (f)     μη καλυμμένο παράθυρο στη διάμεσο του FDE του Φ3, όλες οι καθαρές περιοχές (switch = Φ3)
   πρόβλεψη  μόνο τα επιλεγμένα παράθυρα: Φ3 και LSTM από τα args του final_*.json, agree από --agree_model με τη μνήμη
             της περιοχής· γείτονες R_j και βάρη a_j (hook στο att). Το FDE κάθε μοντέλου πρέπει να ισούται (0.01 m) με το
-            fde_*_s0 του parquet, αλλιώς σταματά: το σχήμα δείχνει ό,τι αξιολογήθηκε.
+            fde_*_s0 του parquet (0.1 m, v0.2), αλλιώς σταματά: το σχήμα δείχνει ό,τι αξιολογήθηκε.
   πλαίσιο   του loader: μέτρα ανατολικά / βόρεια από την τελευταία αναφορά ≤ t0· ξηρά (OSM land polygons) στο ίδιο πλαίσιο.
 
     python paper_examples.py --agree_model reports/phase5_agree/<tag>_s0.pt
@@ -32,9 +32,11 @@ import paper_figures as PF
 import phase3 as P3
 import phase5_ceiling as C
 
-VERSION = "paper-examples-v0.1"
+VERSION = "paper-examples-v0.2"   # v0.2: FDE tolerance 0.1 m, gate 1e-3 (GPU arithmetic depends on the batch: 0.045 m seen)
 CLEAN = ("sf_2025-03_4f1af1af", "hrd_2025-03_c5559873", "fla_2025-03_d9544484", "pnw_2025-03_9eba75fa")
-SEED, Q_LOSS, TOL_M = 0, 0.9, 0.01
+# a few windows instead of the full split change the GPU kernels (float32/TF32): 0.045 m on a 650 m FDE was seen;
+# another checkpoint or seed differs by metres, so 0.1 m still identifies the evaluated predictions
+SEED, Q_LOSS, TOL_M, TOL_G = 0, 0.9, 0.1, 1e-3
 ARMS = (("switch", PF.C1, "switch (final model)"), ("final", PF.C2, "Φ3"), ("lstm", PF.C3, "LSTM"))
 
 
@@ -152,7 +154,7 @@ def predict_build(b, sel, res_args, agree_model, s=SEED):
     sel_o = sel.set_index("window_id").loc[e["meta"]["window_id"].to_numpy()]
     for name in ("final", "lstm", "switch"):
         check_fde(f"{b} {name}", out[name], e["fut"], sel_o[f"fde_{name}_s{s}"])
-    if not np.allclose(g, sel_o[f"g_s{s}"].to_numpy(), atol=1e-4):
+    if not np.allclose(g, sel_o[f"g_s{s}"].to_numpy(), atol=TOL_G):
         raise AssertionError(f"{b}: gate {g} ≠ {sel_o[f'g_s{s}'].to_numpy()}")
     w = LD._read_tab(Path(b) / "stageB" / "windows.parquet").set_index("window_id").loc[e["meta"]["window_id"]]
     ix = LD.window_rows(x, w.reset_index())
