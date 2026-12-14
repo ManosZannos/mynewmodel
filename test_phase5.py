@@ -1518,6 +1518,11 @@ def test_paper_examples_selection_and_frame():
         with Image.open(d / "ex.png") as im:
             assert im.width >= 7480 and round(im.info["dpi"][0]) >= 1000
         assert not fig._suptitle and [a.get_title(loc="left") for a in fig.axes] == [f"({c})" for c in "abcdef"]
+        # v0.6: the zoom follows the future, not a long observed past
+        slow = {"obs": np.stack([np.zeros(10), np.linspace(-5000, 0, 10)], -1), "fut": np.full((LD.PRED, 2), 20.0),
+                "nbrs": np.zeros((0, LD.PRED, 2)), "a": np.zeros(0), "pred": {n: np.zeros((LD.PRED, 2)) for n, _, _ in PE.ARMS}}
+        (cx, cy), h = PE.extent(slow)
+        assert h < 1000 and abs(cy) < 1000, (cx, cy, h)
         # v0.5: land drawn with its holes (a river cut out of the land stays water)
         sq = lambda r: np.array([[-r, -r], [r, -r], [r, r], [-r, r]], float)
         fig = PE.plot_examples([{**pn, "land": [[sq(5000.0), sq(150.0)]]}] * 6, d / "hole.png")   # same orientation

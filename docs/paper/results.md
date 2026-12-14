@@ -278,7 +278,23 @@ month. A fresh memory is better on average (the stale one is worse by 33.4 ± 1.
 vessels: the vessel CI of that difference, [−26.9, 120.1], includes zero. <!-- §12.22 --> In the training region the
 gain is small (Southern California, −7.2 m, *z* = −3.4). <!-- §12.21 -->
 
-<!-- TODO: Fig. 3 (example trajectories, here). -->
+Fig. 3 shows test windows chosen by a fixed rule rather than by hand. In the windows typical of each clean test region
+(panels a–d) the switch is closer to the ground truth than Φ3; in panel (c) the gate is almost closed (*g* = 0.06), so
+the gain there comes from the physics branch of agree rather than from the retrieved trajectories. Panel (e) shows a
+window where the switch is worse than Φ3: the single neighbour receives little weight (*g* = 0.05) and the prediction
+continues at the observed speed while the vessel slows down. <!-- F5_examples.csv, paper_examples v0.5 -->
+
+![](../../reports/paper/figures/F5_examples.png)
+
+Fig. 3. Example predictions on the clean test regions, seed 0. Windows were selected by rule: (a) San Francisco, (b)
+Hampton Roads, (c) South Florida and (d) Pacific Northwest, covered hard windows at the median of the per-window
+difference switch − Φ3 in FDE; (e) Pacific Northwest, covered hard window at the 90th percentile of that difference
+over the four regions; (f) Hampton Roads, uncovered window at the median FDE of Φ3, where the switch equals Φ3. FDE at
+10 min (switch / Φ3 / LSTM, m) and gate: (a) 518 / 650 / 957, *g* = 0.54; (b) 177 / 323 / 808, *g* = 0.99; (c) 63 /
+202 / 49, *g* = 0.06; (d) 28 / 268 / 63, *g* = 0.80; (e) 1888 / 1441 / 1990, *g* = 0.05; (f) 123 / 123 / 145. Axes in
+km from the last AIS report at *t*<sub>0</sub>; grey, land after removing rivers and docks (Section 3.2); grey lines,
+retrieved neighbours, darker for larger attention weight. LSTM, long short-term memory network.
+<!-- TODO: check (e) and the zoom after paper_examples v0.6; numbers from F5_examples.csv -->
 
 ### 6.2 Public benchmark: EnvShip Track A
 

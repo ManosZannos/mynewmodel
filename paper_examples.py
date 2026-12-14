@@ -36,7 +36,8 @@ import paper_figures as PF
 import phase3 as P3
 import phase5_ceiling as C
 
-VERSION = "paper-examples-v0.5"   # v0.5: land of stage C (rivers and docks cut out) drawn with its holes
+VERSION = "paper-examples-v0.6"   # v0.6: zoom on the future (last 3 observed points), past may leave the panel
+                                  # v0.5: land of stage C (rivers and docks cut out) drawn with its holes
                                   # v0.4: tolerance 1 m, deviations logged next to the seed 0 − seed 1 difference
                                   # v0.3: each model on the set and batches of its evaluation (0.47 m remained)
                                   # v0.2: tolerance 0.1 m (a few windows alone change the GPU kernels: 0.045 m, then 0.17 m)
@@ -251,9 +252,13 @@ def oriented(rings):
     return [r if (area(r) > 0) == (i == 0) else r[::-1] for i, r in enumerate(rings)]
 
 
+OBS_TAIL = 3       # observed points that set the zoom (v0.6): a slowing vessel's long past would hide the predictions
+
+
 def extent(panel, margin=0.15, min_half=500.0):
-    """Square half-width (m) around the centre of everything drawn in a panel."""
-    pts = np.concatenate([panel["obs"], panel["fut"], *panel["pred"].values(),
+    """Square (centre, half-width in m) around the future, the predictions, the neighbours and the last OBS_TAIL
+    observed points; the earlier past may leave the panel."""
+    pts = np.concatenate([panel["obs"][-OBS_TAIL:], panel["fut"], *panel["pred"].values(),
                           panel["nbrs"].reshape(-1, 2) if len(panel["nbrs"]) else np.zeros((0, 2))])
     lo, hi = pts.min(0), pts.max(0)
     return (lo + hi) / 2, max((hi - lo).max() / 2 * (1 + margin), min_half)
