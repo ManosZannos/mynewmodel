@@ -42,7 +42,9 @@ import loader as LD
 import phase3 as P3
 import phase5_ceiling as C
 
-VERSION = "envship-run-v0.3"      # v0.3: --judge on test: E1 (spec §12.21); v0.2: strata of EnvShip eval/metrics.py, --strata
+VERSION = "envship-run-v0.4"      # v0.4: cross-source runs (model of one source, memory and data of another,
+#   spec §12.30): own file names and judge key "train→source", no E1, Z2 against the published zero-shot numbers;
+# v0.3: --judge on test: E1 (spec §12.21); v0.2: strata of EnvShip eval/metrics.py, --strata
 MIN = np.arange(2, 30, 3)               # 20 s indices of the minute points (−9 … 0 min; +1 … +10 min)
 M0_ARCH = {"encoder": "tcn", "hidden": 128, "no_cv": False, "no_rotate": False, "channels": [],
            "shuffle_train": False, "loss": "huber", "field_dir": None, "n_ctx": 0}
@@ -226,13 +228,22 @@ def build_memory(root, src, gap_h=24.0):
 # ---------------------------------------------------------------------------
 # E1 (spec §12.21): best published Track A ADE anywhere in the paper (Table 3, §5.1, Table 5) and the paper's DR
 TARGETS = {"dma": (85.5, 91.6), "noaa": (91.7, 106.5), "piraeus": (142.1, None), "norway": (108.4, 108.4)}
+ZS_TARGETS = {("dma", "noaa"): 101.5}   # best published zero-shot ADE, EnvShip v2 §6.1 (TCN, DMA → NOAA)
+
+
+def run_tag(source, kind, split, seed, train_source=None):
+    """File stem of a run; a model trained on another source gets its own name, so in-domain results are kept."""
+    pre = source if train_source in (None, source) else f"{train_source}2{source}"
+    return f"es_{pre}_{kind}_{split}_s{seed}"
 
 
 def judge(pattern):
     runs = {}
     for f in sorted(glob.glob(pattern)):
         r = json.loads(Path(f).read_text(encoding="utf-8"))
-        runs.setdefault(r["source"], {}).setdefault(r["model"], {})[int(r["seed"])] = r
+        tr = r.get("train_source") or r["source"]
+        key = r["source"] if tr == r["source"] else f"{tr}→{r['source']}"
+        runs.setdefault(key, {}).setdefault(r["model"], {})[int(r["seed"])] = r
     out = {}
     for src, ms in sorted(runs.items()):
         if not {"m0", "agree"} <= set(ms):
@@ -241,7 +252,15 @@ def judge(pattern):
         o = out[src] = C._paired(ade["agree"], ade["m0"])
         o["pass"] = o["z"] is not None and o["z"] < -3
         print(f"  {src}: μνήμη − M0 (ADE) {o['mean']:+} ± {o['se']} (z {o['z']}) → {'ΠΕΡΝΑ' if o['pass'] else 'ΔΕΝ ΠΕΡΝΑ'}")
-        if {r.get("split", "val") for v in ms.values() for r in v.values()} != {"test"} or src not in TARGETS:
+        if {r.get("split", "val") for v in ms.values() for r in v.values()} != {"test"}:
+            continue
+        if "→" in src:
+            zt = ZS_TARGETS.get(tuple(src.split("→")))
+            a_mean = float(np.mean([r["metrics"]["ADE"] for r in ms["agree"].values()]))
+            o["Z2"] = {"ade": round(a_mean, 2), "target": zt, "pass": None if zt is None else bool(a_mean < zt)}
+            print(f"  {src}: Z2 ADE {o['Z2']['ade']} (δημοσιευμένο zero-shot {zt}) → {o['Z2']['pass']}")
+            continue
+        if src not in TARGETS:
             continue
         ag = list(ms["agree"].values())
         a_mean = float(np.mean([r["metrics"]["ADE"] for r in ag]))
@@ -294,16 +313,17 @@ def main(argv=None):
     if a.load_model:
         ck = torch.load(a.load_model, map_location=device)
         kind, arch, seed = ck["model"], ck["arch"], ck["args"]["seed"]
+        train_source = ck["args"].get("source", a.source)
     else:
-        kind, seed = a.model, a.seed
+        kind, seed, train_source = a.model, a.seed, a.source
         arch = dict(M0_ARCH) if kind == "m0" else {"hidden": 128, "k": C.CFG["k"], "memory_dir": "stageF_train",
                                                    "corrupt": A.CORRUPT}
     model = (P3.make_net(arch) if kind == "m0" else A.make_model(arch)).to(device)
-    tag = f"es_{a.source}_{kind}_{a.split}_s{seed}"
+    tag = run_tag(a.source, kind, a.split, seed, train_source)
     out = Path(a.out_dir)
     out.mkdir(parents=True, exist_ok=True)
     print(f"[envship] {tag} | συσκευή: {device}" + (f" ({dev['gpu']})" if dev["gpu"] else " — ΧΩΡΙΣ GPU"))
-    res = {"tag": tag, "source": a.source, "model": kind, "seed": seed, "split": a.split, "arch": arch,
+    res = {"tag": tag, "source": a.source, "train_source": train_source, "model": kind, "seed": seed, "split": a.split, "arch": arch,
            "args": {**vars(a), "seed": seed}, "device": dev,
            "versions": {"envship_run": VERSION, "phase3": P3.PHASE3_VERSION, "loader": LD.LOADER_VERSION,
                         "phase5_agree": A.VERSION, "envship_inspect": E.VERSION, "torch": torch.__version__,

@@ -1247,6 +1247,33 @@ def test_envship_judge_e1_on_test():
         shutil.rmtree(d, ignore_errors=True)
 
 
+def test_envship_cross_source_tag_and_judge():
+    """envship_run v0.4 (spec §12.30): a model trained on DMA and evaluated on NOAA gets its own file name, so the
+    in-domain NOAA results are not overwritten; the judge keys it as "dma→noaa", gives no E1 (in-domain target) and
+    on test compares with the published zero-shot ADE (Z2)."""
+    import envship_run as R
+    assert R.run_tag("noaa", "agree", "val", 0) == R.run_tag("noaa", "agree", "val", 0, "noaa") == "es_noaa_agree_val_s0"
+    assert R.run_tag("noaa", "agree", "val", 0, "dma") == "es_dma2noaa_agree_val_s0"
+    d = Path(tempfile.mkdtemp())
+    try:
+        def put(src, tr, model, seed, ade):
+            (d / f"{R.run_tag(src, model, 'test', seed, tr)}.json").write_text(json.dumps(
+                {"source": src, "train_source": tr, "model": model, "seed": seed, "split": "test",
+                 "metrics": {"ADE": ade}, "reference": {"dead_reckoning": [103.65, 0.0]}, "strata": {}}),
+                encoding="utf-8")
+        for k in range(3):
+            put("noaa", "dma", "m0", k, 100.0 + k)
+            put("noaa", "dma", "agree", k, 95.0 + 0.1 * k)
+            put("noaa", "noaa", "m0", k, 92.0 + k)
+            put("noaa", "noaa", "agree", k, 82.0 + 0.1 * k)
+        j = R.judge(str(d / "es_*.json"))
+        assert set(j) == {"noaa", "dma→noaa"}
+        assert "E1" not in j["dma→noaa"] and j["dma→noaa"]["Z2"] == {"ade": 95.1, "target": 101.5, "pass": True}
+        assert j["dma→noaa"]["pass"] and j["noaa"]["E1"]["ade"] == 82.1
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 
 def test_paper_tables_from_result_files():
     """paper_tables: T2 is mean ± std over the EnvShip test seeds against the published references (paper and the
