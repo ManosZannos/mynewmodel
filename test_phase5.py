@@ -1518,6 +1518,7 @@ def test_paper_examples_selection_and_frame():
         with Image.open(d / "ex.png") as im:
             assert im.width >= 7480 and round(im.info["dpi"][0]) >= 1000
         assert not fig._suptitle and [a.get_title(loc="left") for a in fig.axes] == [f"({c})" for c in "abcdef"]
+        assert "PAGE-Net" in [x.get_text() for x in fig.legends[0].get_texts()]    # v0.7: name of the final model
         # v0.6: the zoom follows the future, not a long observed past
         slow = {"obs": np.stack([np.zeros(10), np.linspace(-5000, 0, 10)], -1), "fut": np.full((LD.PRED, 2), 20.0),
                 "nbrs": np.zeros((0, LD.PRED, 2)), "a": np.zeros(0), "pred": {n: np.zeros((LD.PRED, 2)) for n, _, _ in PE.ARMS}}
@@ -1549,6 +1550,7 @@ def test_paper_figures_f1_architecture():
     t = PF.f1_texts()
     assert "≤ 250 m" in t["ret"] and "22.5°" in t["ret"] and "≤ 1.5" in t["ret"] and "24 h" in t["ret"]
     assert "16 neighbours" in t["nbs"] and "25%" in t["train"] and "16 sectors" in t["switch"]
+    assert "PAGE-Net" in t["switch"] and "final model" not in t["switch"]    # v0.5: name of the final model
     old = C.CFG["radius_m"]
     try:
         C.CFG["radius_m"] = 300.0
@@ -1656,6 +1658,7 @@ def test_paper_figures_data_and_png():
                 assert im.width >= 7480 and round(im.info["dpi"][0]) >= 1000
             if name == "f3":   # v0.3: points carry the names used in the text, not the file codes
                 assert {x.get_text() for ax in fig.axes for x in ax.texts} == {PF.NAMES[n] for n in f3["name"]}
+                assert fig.axes[1].get_ylabel().startswith("PAGE-Net − Φ3")    # v0.5: name of the final model
     finally:
         shutil.rmtree(d, ignore_errors=True)
 

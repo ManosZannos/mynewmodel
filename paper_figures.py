@@ -25,7 +25,8 @@ import pandas as pd
 import paper_tables as PT
 import phase5_final as F5
 
-VERSION = "paper-figures-v0.4"   # v0.2: no titles or notes inside the figures (captions go in the text), panels (a), (b), …
+VERSION = "paper-figures-v0.5"   # v0.5: final model named PAGE-Net in F1 and F3
+                                  # v0.2: no titles or notes inside the figures (captions go in the text), panels (a), (b), …
                                  # v0.3: Guide for Authors sizes: drawn at final width, PNG at 1000 dpi; full names
                                  # v0.4: F1 architecture diagram
 S = PT.BUILDS[1]                                  # SoCal (training)
@@ -148,7 +149,7 @@ def f1_texts(gap_h=24.0):
         "mix": "$\\hat{y} = g\\,\\hat{y}_{\\mathrm{mem}}$\n$+\\,(1-g)\\,\\hat{y}_{\\mathrm{phys}}$",
         "train": (f"Training only: {100 * A.CORRUPT:g}% of the covered windows\n"
                   "receive the neighbours of another window"),
-        "switch": ("Coverage switch (final model): a window with at least one neighbour uses the model above; a window "
+        "switch": ("Coverage switch of PAGE-Net: a window with at least one neighbour uses the model above; a window "
                    f"without\nneighbours uses Φ3, the M0 with a polar field of {D.DEFAULTS['K']} sectors "
                    "(time to land, traffic habit of the region)"),
     }
@@ -209,7 +210,7 @@ def plot_f3(d, path):
     import matplotlib.pyplot as plt
     fig, axes = plt.subplots(1, 2, figsize=_size(FULL_MM, 75), dpi=DPI)
     for k, (ax, (key, ylab)) in enumerate(zip(axes, (("EnvShip", "memory − M0 (% of M0 ADE)"),
-                                                    ("ours", "switch − Φ3 (% of Φ3 FDE)")))):
+                                                    ("ours", "PAGE-Net − Φ3 (% of Φ3 FDE)")))):
         p = d[d["data"] == key]
         for clean, face in ((True, C1), (False, "white")):
             q = p[p["clean"] == clean]

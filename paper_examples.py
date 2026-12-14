@@ -36,7 +36,8 @@ import paper_figures as PF
 import phase3 as P3
 import phase5_ceiling as C
 
-VERSION = "paper-examples-v0.6"   # v0.6: zoom on the future (last 3 observed points), past may leave the panel
+VERSION = "paper-examples-v0.7"   # v0.7: final model named PAGE-Net in the legend
+                                  # v0.6: zoom on the future (last 3 observed points), past may leave the panel
                                   # v0.5: land of stage C (rivers and docks cut out) drawn with its holes
                                   # v0.4: tolerance 1 m, deviations logged next to the seed 0 − seed 1 difference
                                   # v0.3: each model on the set and batches of its evaluation (0.47 m remained)
@@ -46,7 +47,7 @@ CLEAN = ("sf_2025-03_4f1af1af", "hrd_2025-03_c5559873", "fla_2025-03_d9544484", 
 # not fixed between runs: 0.045, 0.17 and 0.47 m were seen on FDEs of 500–650 m, even with the batches of the
 # evaluation. Another checkpoint differs by metres to hundreds of metres per window; the log prints both.
 SEED, Q_LOSS, TOL_M, TOL_G = 0, 0.9, 1.0, 1e-2
-ARMS = (("switch", PF.C1, "switch (final model)"), ("final", PF.C2, "Φ3"), ("lstm", PF.C3, "LSTM"))
+ARMS = (("switch", PF.C1, "PAGE-Net"), ("final", PF.C2, "Φ3"), ("lstm", PF.C3, "LSTM"))
 
 
 # ---------------------------------------------------------------------------

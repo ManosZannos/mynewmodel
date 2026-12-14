@@ -177,14 +177,14 @@ neighbour count divided by 16, the spread of the neighbour endpoints, and the at
 *m*<sub>*j*</sub>. <!-- §12.13, §12.15 --> During training, 25% of the covered windows receive the neighbours of another, randomly
 chosen covered window, so that the gate learns to close when the retrieved trajectories do not match the observed
 past. The 25% was fixed, not tuned. <!-- §12.15 --> The loss is the Huber loss on the predicted positions, with the
-Phase 3 training protocol (early stopping on 10% of the training vessels). <!-- §12.13 --> We call this model agree.
-<!-- TODO: final model name -->
+Phase 3 training protocol (early stopping on 10% of the training vessels). <!-- §12.13 --> We call this the memory model. <!-- code: phase5_agree (agree) -->
 
-### 4.4 Coverage switch (final model)
+### 4.4 Coverage switch: PAGE-Net
 
-The final model uses agree on covered windows and Φ3 on uncovered ones, with the same seed (Fig. 2). Coverage is known at
-prediction time, so the switch has no free parameter. On EnvShip, where no land or habit field is available, the final
-model is agree alone. <!-- §12.18, §12.21 -->
+The final model, PAGE-Net (Past-Agreement Gated Experience Network), uses the memory model on covered windows and Φ3
+on uncovered ones, with the same seed (Fig. 2). Coverage is known at
+prediction time, so the switch has no free parameter. On EnvShip, where no land or habit field is available,
+PAGE-Net is the memory model alone. <!-- §12.18, §12.21 -->
 
 ### 4.5 Transfer to a new region
 
@@ -192,11 +192,11 @@ The model is trained once, on Southern California (March 2025), and is never ret
 the habit map of Φ3 are replaced by ones built from that region's training data. On EnvShip, each source is trained on
 its own training split, following the benchmark protocol. <!-- §12.13, §12.16, §12.21 --> The numbers of trainable
 parameters, read from the checkpoints, are 168,468 for M0, 189,204 for Φ3, 223,380 for the LSTM baseline and 238,230
-for agree. <!-- §12.21 -->
+for the memory model (also the trained part of PAGE-Net). <!-- §12.21 -->
 
 ![](../../reports/paper/figures/F1_architecture.png)
 
-Fig. 2. Architecture of the memory model (agree) and the coverage switch. The temporal convolutional network (TCN)
+Fig. 2. Architecture of PAGE-Net: the memory model and the coverage switch. The temporal convolutional network (TCN)
 encoder gives the encoding *h* of the observed track, shared by the physics head and the memory branch. Retrieval
 returns up to *k* neighbours from the memory of the region; *R*<sub>*j*</sub> is the future of neighbour *j* moved into
 the course frame of the query, *d* its distance, Δcourse its course difference, *r* its speed ratio and *m*<sub>*j*</sub>
@@ -240,10 +240,10 @@ the habit map come from the evaluated region.
 
 Table 2
 Test FDE at 10 min of the models trained on Southern California, in m, reported as mean ± standard deviation over
-three seeds (0–2). Switch − Φ3 is the paired per-seed difference ± its standard error, with *z* and the 95% vessel
+three seeds (0–2). PAGE-Net − Φ3 is the paired per-seed difference ± its standard error, with *z* and the 95% vessel
 bootstrap CI. The best result in each row is in bold. <!-- T4; §12.21, §12.22 -->
 
-| Region | Windows (vessels) | Coverage (%) | CV | LSTM | M0 | Φ3 | kNN-mean | agree | Switch | Switch − Φ3 |
+| Region | Windows (vessels) | Coverage (%) | CV | LSTM | M0 | Φ3 | kNN-mean | Memory model | PAGE-Net | PAGE-Net − Φ3 |
 |---|---|---|---|---|---|---|---|---|---|---|
 | *Clean test sets* | | | | | | | | | | |
 | San Francisco (Mar.) | 20,386 (107) | 50.3 | 699.6 | 576.2 ± 1.8 | 548.2 ± 2.3 | 484.7 ± 3.8 | 553.2 | 447.3 ± 2.8 | **435.3 ± 3.3** | −49.4 ± 1.2 (*z* = −41.3, [−78.9, −18.0]) |
@@ -263,12 +263,12 @@ windows. <!-- §12.21, §12.22 -->
 <sup>b</sup> Memory of San Francisco in March 2025, nine months older and without the 24 h rule; Φ3 uses the December
 habit map.
 
-The switch outperforms Φ3, M0 and the LSTM in all nine regions, and every vessel bootstrap CI lies below zero; against
-M0 and the LSTM, *z* ranges from −19 to −147. <!-- §12.22 --> The preregistered rule required the switch to outperform Φ3
+PAGE-Net outperforms Φ3, M0 and the LSTM in all nine regions, and every vessel bootstrap CI lies below zero; against
+M0 and the LSTM, *z* ranges from −19 to −147. <!-- §12.22 --> The preregistered rule required PAGE-Net to outperform Φ3
 in at least three of the four new test sets (Hampton Roads, South Florida, Pacific Northwest and San Francisco in
 December); it did so in all four. <!-- §12.22 --> The gain comes only from covered windows, since on uncovered windows
-the switch equals Φ3 by construction. In San Francisco, for example, the covered windows score 526.3 m against 624.6 m
-for Φ3 (*n* = 10,253). <!-- §12.21 --> Unlearned retrieval is weaker: the switch outperforms kNN-mean in all nine regions,
+PAGE-Net equals Φ3 by construction. In San Francisco, for example, the covered windows score 526.3 m against 624.6 m
+for Φ3 (*n* = 10,253). <!-- §12.21 --> Unlearned retrieval is weaker: PAGE-Net outperforms kNN-mean in all nine regions,
 by 60–159 m, and kNN-mean outperforms Φ3 only in Houston, Mississippi Delta, New York–New Jersey and San Francisco in
 December. <!-- §12.22 -->
 
@@ -279,18 +279,18 @@ vessels: the vessel CI of that difference, [−26.9, 120.1], includes zero. <!--
 gain is small (Southern California, −7.2 m, *z* = −3.4). <!-- §12.21 -->
 
 Fig. 3 shows test windows chosen by a fixed rule rather than by hand. In the windows typical of each clean test region
-(panels a–d) the switch is closer to the ground truth than Φ3; in panel (c) the gate is almost closed (*g* = 0.06), so
-the gain there comes from the physics branch of agree rather than from the retrieved trajectories. Panel (e) shows a
-window where the switch is worse than Φ3: the single neighbour receives little weight (*g* = 0.05) and the prediction
+(panels a–d) PAGE-Net is closer to the ground truth than Φ3; in panel (c) the gate is almost closed (*g* = 0.06), so
+the gain there comes from the physics branch of the memory model rather than from the retrieved trajectories. Panel (e) shows a
+window where PAGE-Net is worse than Φ3: the single neighbour receives little weight (*g* = 0.05) and the prediction
 continues at the observed speed while the vessel slows down. <!-- F5_examples.csv, paper_examples v0.6 -->
 
 ![](../../reports/paper/figures/F5_examples.png)
 
 Fig. 3. Example predictions on the clean test regions, seed 0. Windows were selected by rule: (a) San Francisco, (b)
 Hampton Roads, (c) South Florida and (d) Pacific Northwest, covered hard windows at the median of the per-window
-difference switch − Φ3 in FDE; (e) Pacific Northwest, covered hard window at the 90th percentile of that difference
-over the four regions; (f) Hampton Roads, uncovered window at the median FDE of Φ3, where the switch equals Φ3. FDE at
-10 min (switch / Φ3 / LSTM, m) and gate: (a) 518 / 650 / 957, *g* = 0.54; (b) 177 / 323 / 808, *g* = 0.99; (c) 63 /
+difference PAGE-Net − Φ3 in FDE; (e) Pacific Northwest, covered hard window at the 90th percentile of that difference
+over the four regions; (f) Hampton Roads, uncovered window at the median FDE of Φ3, where PAGE-Net equals Φ3. FDE at
+10 min (PAGE-Net / Φ3 / LSTM, m) and gate: (a) 518 / 650 / 957, *g* = 0.54; (b) 177 / 323 / 808, *g* = 0.99; (c) 63 /
 202 / 49, *g* = 0.06; (d) 28 / 268 / 63, *g* = 0.80; (e) 1888 / 1441 / 1990, *g* = 0.05; (f) 123 / 123 / 145. Axes in
 km from the last AIS report at *t*<sub>0</sub>; grey, land after removing rivers and docks (Section 3.2); grey lines,
 retrieved neighbours, darker for larger attention weight. Each panel is scaled to the predicted and true futures, so
@@ -309,7 +309,7 @@ Table 3
 EnvShip Track A, test ADE and FDE, in m, reported as mean ± standard deviation over five seeds. DR is given as our value
 / the value of the EnvShip paper. <!-- T2; §12.21 -->
 
-| Source | DR (ours / paper) | Best published<sup>a</sup> | M0 (ours) | Memory (agree) | Memory − M0 (*z*) | Memory / DR (best published / DR) | Memory FDE |
+| Source | DR (ours / paper) | Best published<sup>a</sup> | M0 (ours) | Memory model | Memory − M0 (*z*) | Memory / DR (best published / DR) | Memory FDE |
 |---|---|---|---|---|---|---|---|
 | DMA | 91.56 / 91.6 | 85.5 (LSTM + SDF) | 81.97 ± 0.29 | **68.90 ± 0.39** | −13.07 ± 0.16 (−81.8) | 0.752 (0.933) | 166.42 ± 1.01 |
 | NOAA | 103.65 / 106.5 | 91.7 (TCN, multi-source) | 92.26 ± 1.24 | **82.05 ± 0.62** | −10.21 ± 0.73 (−13.9) | 0.792 (0.861) | 202.94 ± 1.15 |
@@ -350,7 +350,7 @@ and gain. <!-- §12.21, §12.29; reports/paper_figures.log -->
 
 Fig. 4. Relative gain of the memory against memory coverage. Coverage is the share of test windows with at least one
 retrieved neighbour. (a) EnvShip Track A, four sources: memory model − M0, as a percentage of the M0 ADE, mean of five
-seeds. (b) Our regions: switch − Φ3, as a percentage of the Φ3 FDE at 10 min, mean of three seeds; filled markers denote
+seeds. (b) Our regions: PAGE-Net − Φ3, as a percentage of the Φ3 FDE at 10 min, mean of three seeds; filled markers denote
 clean test sets and open markers test sets used in earlier phases. The two panels use different metrics and baselines.
 M0, backbone without memory; Φ3, M0 with the land and habit context; ADE, average displacement error; FDE, final
 displacement error at 10 min.
@@ -420,21 +420,21 @@ in each column is in bold. <!-- T5; §12.13, §12.15, §12.17, §12.18 -->
 | Memory, retrieval-feature gate | 510.5 (0.51) | 310.9 (0.77) | 563.9 (0.60) | 388.2 (0.76) |
 | with shuffled memory | 852.3 (0.52) | 910.1 (0.70) | 1169.8 (0.52) | 1047.2 (0.67) |
 | with the gate off (*g* = 0) | 586.2 | 474.7 | 829.7 | 636.1 |
-| agree (past-agreement gate, 25% corruption) | 515.5 (0.47) | 313.4 (0.72) | 567.7 (0.55) | 391.0 (0.73) |
+| Memory model (past-agreement gate, 25% corruption) | 515.5 (0.47) | 313.4 (0.72) | 567.7 (0.55) | 391.0 (0.73) |
 | with shuffled memory | – | 492.0 (0.15) | 836.5 (0.07) | 651.1 (0.13) |
 | with the gate off (*g* = 0) | – | 472.0 | 830.9 | 634.4 |
 | Joint memory and land/habit physics<sup>b</sup> | **484.7** | 318.5 | 571.9 | 403.0 |
-| Switch (agree if covered, else Φ3) | 490.4 | **309.7** | **558.7** | **383.9** |
+| PAGE-Net (memory model if covered, else Φ3) | 490.4 | **309.7** | **558.7** | **383.9** |
 
-<sup>a</sup> Seeds 0–2, the seeds shared with agree, as in the switch. Φ3 was trained with seeds 0–5 in Phase 3; their
+<sup>a</sup> Seeds 0–2, the seeds shared with the memory model, as in PAGE-Net. Φ3 was trained with seeds 0–5 in Phase 3; their
 mean is 498.6, 390.3, 710.1 and 523.1 m (at most 2.2 m different), which changes no comparison.
-<sup>b</sup> Not adopted: on covered windows it was worse than agree by 10–23 m in the three transfer regions. <!-- §12.17 -->
+<sup>b</sup> Not adopted: on covered windows it was worse than the memory model by 10–23 m in the three transfer regions. <!-- §12.17 -->
 
 The gain comes from the content of the memory, not from capacity. With shuffled neighbours, the model with the
-retrieval-feature gate becomes worse than CV; with the gate off, agree is close to the M0 trained on Southern
+retrieval-feature gate becomes worse than CV; with the gate off, the memory model is close to the M0 trained on Southern
 California; and the LSTM, with 33% more parameters than M0, is worse than M0. <!-- §12.13, §12.21 --> The
 past-agreement gate limits the damage of a wrong memory. The retrieval-feature gate kept trusting shuffled neighbours
-(mean *g* on covered windows 0.51–0.71), whereas the agree gate closes (*g* = 0.07–0.15), and its FDE with a shuffled memory
+(mean *g* on covered windows 0.51–0.71), whereas the past-agreement gate closes (*g* = 0.07–0.15), and its FDE with a shuffled memory
 is within 0.7–4.2% of its FDE with the gate off. This robustness costs 0.7–1.0% FDE with a correct memory, within the
 preregistered limit of 1%. <!-- §12.13, §12.15 -->
 
@@ -447,25 +447,25 @@ memory coverage is lower. <!-- reports/paper_figures.log -->
 
 ![](../../reports/paper/figures/F6_gate_shuffled.png)
 
-Fig. 6. Gate *g* of agree, the weight of the memory branch in Eq. (1), on covered validation windows by difficulty tier, with the correct memory of the region and
+Fig. 6. Gate *g* of the memory model, the weight of the memory branch in Eq. (1), on covered validation windows by difficulty tier, with the correct memory of the region and
 with a shuffled memory (each window receives the neighbours of another, randomly chosen window): (a) Houston, (b) New
 York–New Jersey and (c) Mississippi Delta. Boxes span the interquartile range (IQR), the line marks the median and the
 whiskers extend to 1.5 × IQR; outliers are not shown. Seeds 0–2 are pooled. The model was trained on Southern
 California and is evaluated without retraining.
 
 The gate has limits. It cannot detect a memory that matches the observed past but not the future, for example a route
-that changed after the retrieval point. <!-- §12.15 --> With a shuffled memory, agree remains slightly worse than M0
+that changed after the retrieval point. <!-- §12.15 --> With a shuffled memory, the memory model remains slightly worse than M0
 (Houston, 492.0 m against 469.0 m), so it does not fully recover. A learned selector over historical context has been
 proposed before (Xu and Qin, 2026); our difference lies in retrieved snapshots and an explicit check of past agreement.
 <!-- §13 -->
 
 ### 6.5 Where the model loses
 
-On easy windows (lowest CV-error tier), the difference between the switch and CV ranges from −0.3 to −8.8 m in five
-regions, but is +1.6 m in Hampton Roads, +2.0 m in South Florida and +2.0 m in San Francisco in December. The switch
+On easy windows (lowest CV-error tier), the difference between PAGE-Net and CV ranges from −0.3 to −8.8 m in five
+regions, but is +1.6 m in Hampton Roads, +2.0 m in South Florida and +2.0 m in San Francisco in December. PAGE-Net
 thus stays within 2 m of CV on easy windows, whereas Φ3 degrades them (test FDE in Houston, 93.07 m against 59.28 m for
 CV; Mississippi Delta, 98.07 m against 71.90 m). We therefore do not claim to be better than CV on easy windows.
-<!-- §12.21, §12.22 --> In the training region the switch is only 7.2 m better than Φ3, because the memory is sparse
+<!-- §12.21, §12.22 --> In the training region PAGE-Net is only 7.2 m better than Φ3, because the memory is sparse
 there (45.6% coverage) and Φ3 already has the habit map. <!-- §12.21 --> With a sparse memory the gain vanishes: Norway
 on EnvShip has 7% test coverage and a gain over M0 of 0.8 m (*z* = −3.4). <!-- §12.21, §12.29 -->
 
@@ -476,14 +476,14 @@ remains far from an oracle that picks the best neighbour (Houston, 291 m against
 <!-- §12.20 -->
 
 <!-- Negative results section removed (2026-12-13): the published OE papers have no such section. For the Conclusion
-(limitations / future work): moving neighbour futures along their path (Frenet frame) was better than agree in all
+(limitations / future work): moving neighbour futures along their path (Frenet frame) was better than the memory model in all
 seven validation regions (−4.2 to −20.8 m) but failed the easy-window condition in South Florida (+0.66 m vs +0.63 m);
 §12.17, §12.19, §12.20, §12.25, §12.26–§12.28 keep the other failed ideas. -->
 
 ### 6.6 Supplement: multiple hypotheses
 
 The final model is deterministic. As a supplement that needs no training, we form up to six hypotheses per window, in
-the following order: the switch's own prediction; the mean trajectories of the neighbour branches (neighbours whose
+the following order: the prediction of PAGE-Net; the mean trajectories of the neighbour branches (neighbours whose
 endpoints lie within 300 m form one branch), largest branch first; and six motion anchors, obtained by k-means on the
 memory futures of moving vessels, normalised by speed and scaled to the speed of the query. A hypothesis is skipped if
 its endpoint lies within 300 m of one already chosen. <!-- §12.29 --> Retrieving several futures from a memory has
@@ -523,9 +523,9 @@ Inference time per window, in ms. <!-- §12.24, §12.22 -->
 |---|---|---|---|---|
 | M0 | 0.804 | 0.0062 | 0.464 | 0.0006 |
 | Φ3 | 0.633 | 0.0068 | 0.519 | 0.0009 |
-| agree | 1.083 | 0.0136 | 1.287 | 0.0015 |
+| Memory model | 1.083 | 0.0136 | 1.287 | 0.0015 |
 
-In addition, agree needs the neighbour search, 0.012–0.116 ms per query on the CPU (San Francisco: 0.24 s for 20,000
+In addition, the memory model needs the neighbour search, 0.012–0.116 ms per query on the CPU (San Francisco: 0.24 s for 20,000
 queries against a memory of 165,000 windows; Houston: 21.8 s for 188,000 queries against 1.49 million windows), and the
 assembly of the context, 0.026 ms. The total for one vessel on the CPU is about 1.2 ms, orders of magnitude below the
 AIS reporting interval. <!-- TODO: memory size in RAM. -->
