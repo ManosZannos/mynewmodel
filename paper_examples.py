@@ -8,9 +8,10 @@ paper_examples.py — Fig. 3 του paper (blueprint F5): παραδείγματ
               (a)–(d) ανά καθαρή περιοχή: καλυμμένο παράθυρο του hard tier στη διάμεσο του switch − Φ3 (FDE)
               (e)     καλυμμένο hard παράθυρο στο 90ό εκατοστημόριο του switch − Φ3, όλες οι καθαρές περιοχές (η μνήμη χάνει)
               (f)     μη καλυμμένο παράθυρο στη διάμεσο του FDE του Φ3, όλες οι καθαρές περιοχές (switch = Φ3)
-  πρόβλεψη  μόνο τα επιλεγμένα παράθυρα: Φ3 και LSTM από τα args του final_*.json, agree από --agree_model με τη μνήμη
-            της περιοχής· γείτονες R_j και βάρη a_j (hook στο att). Το FDE κάθε μοντέλου πρέπει να ισούται (0.01 m) με το
-            fde_*_s0 του parquet (0.1 m, v0.2), αλλιώς σταματά: το σχήμα δείχνει ό,τι αξιολογήθηκε.
+  πρόβλεψη  κάθε μοντέλο στο ίδιο σύνολο και με τα ίδια batches με την αξιολόγησή του (v0.3): Φ3 και LSTM (args του
+            final_*.json) σε όλα τα headline του test, όπως το phase5_final.py· agree (--agree_model, μνήμη της περιοχής)
+            σε όλο το test, όπως το phase5.py --load_model· μετά μόνο τα επιλεγμένα. Γείτονες R_j, βάρη a_j (hook στο att).
+            Το FDE κάθε μοντέλου πρέπει να ισούται (0.01 m) με το fde_*_s0 του parquet, αλλιώς σταματά.
   πλαίσιο   του loader: μέτρα ανατολικά / βόρεια από την τελευταία αναφορά ≤ t0· ξηρά (OSM land polygons) στο ίδιο πλαίσιο.
 
     python paper_examples.py --agree_model reports/phase5_agree/<tag>_s0.pt
@@ -32,11 +33,11 @@ import paper_figures as PF
 import phase3 as P3
 import phase5_ceiling as C
 
-VERSION = "paper-examples-v0.2"   # v0.2: FDE tolerance 0.1 m, gate 1e-3 (GPU arithmetic depends on the batch: 0.045 m seen)
+VERSION = "paper-examples-v0.3"   # v0.3: each model on the set and batches of its evaluation, tolerance back to 0.01 m
+                                  # v0.2: tolerance 0.1 m (a few windows alone change the GPU kernels: 0.045 m, then 0.17 m)
 CLEAN = ("sf_2025-03_4f1af1af", "hrd_2025-03_c5559873", "fla_2025-03_d9544484", "pnw_2025-03_9eba75fa")
-# a few windows instead of the full split change the GPU kernels (float32/TF32): 0.045 m on a 650 m FDE was seen;
-# another checkpoint or seed differs by metres, so 0.1 m still identifies the evaluated predictions
-SEED, Q_LOSS, TOL_M, TOL_G = 0, 0.9, 0.1, 1e-3
+# the predictions are recomputed on the same windows and batches as the evaluation, so they must match closely
+SEED, Q_LOSS, TOL_M, TOL_G = 0, 0.9, 0.01, 1e-4
 ARMS = (("switch", PF.C1, "switch (final model)"), ("final", PF.C2, "Φ3"), ("lstm", PF.C3, "LSTM"))
 
 
@@ -96,6 +97,14 @@ def neighbour_paths(p, body, k):
     return out
 
 
+def rows_of(all_ids, ids):
+    """Positions of ids in all_ids (the window order of a loader split); every id must be there."""
+    r = pd.Index(np.asarray(all_ids)).get_indexer(np.asarray(ids))
+    if (r < 0).any():
+        raise AssertionError(f"windows {np.asarray(ids)[r < 0]} missing from the split")
+    return r
+
+
 def check_fde(name, pred, fut, expected):
     got = BL.errors(pred, fut)[1]
     bad = np.abs(got - np.asarray(expected, float)) > TOL_M
@@ -113,23 +122,22 @@ def predict_build(b, sel, res_args, agree_model, s=SEED):
     import phase5_final as F5
     dev = BL.device_info(torch)["device"]
     x = LD.load_rows(b, BL.shore_dir_of(b))
-    ev = LD.load_split(b, "vessel", "test", headline_only=True, x=x)
-    ids = sel["window_id"].to_numpy()
-    e = C.subset(ev, np.isin(ev["meta"]["window_id"].to_numpy(), ids))
-    order = pd.Index(e["meta"]["window_id"]).get_indexer(ids)
-    if (order < 0).any():
-        raise AssertionError(f"{b}: selected windows missing from the test split")
+    ev = LD.load_split(b, "vessel", "test", headline_only=True, x=x)        # as phase5_final.py
+    ids = np.sort(sel["window_id"].to_numpy())
+    rh = rows_of(ev["meta"]["window_id"], ids)
+    e = C.subset(ev, np.isin(np.arange(len(ev["meta"])), rh))
     out = {}
     ck_final = [q for q in sorted(glob.glob(res_args["final"])) if F5.seed_of(q) == s][0]
     model, ck = P3.load_checkpoint(ck_final, dev)
     arch = ck["arch"]
-    cf = (P3.load_field(Path(b) / res_args["field_dir"] / "field.parquet", e["meta"]["window_id"].to_numpy(),
+    cf = (P3.load_field(Path(b) / res_args["field_dir"] / "field.parquet", ev["meta"]["window_id"].to_numpy(),
                         arch["channels"]) if arch["channels"] else None)
-    out["final"] = P3.predict(P3.net_fn(model, dev), P3.prepare(e, not arch["no_rotate"], cf), not arch["no_cv"])
+    out["final"] = P3.predict(P3.net_fn(model, dev), P3.prepare(ev, not arch["no_rotate"], cf), not arch["no_cv"])[rh]
     lq = [q for q in sorted(glob.glob(res_args["lstm"])) if F5.seed_of(q) == s][0]
-    lstm = BL.make_lstm(e["obs"].shape[-1], LD.PRED).to(dev)
+    lstm = BL.make_lstm(ev["obs"].shape[-1], LD.PRED).to(dev)
     lstm.load_state_dict(torch.load(lq, map_location=dev))
-    out["lstm"] = BL.lstm_predict(lstm, e["obs"], dev)
+    out["lstm"] = BL.lstm_predict(lstm, ev["obs"], dev)[rh]
+    del ev
     ck = torch.load(agree_model, map_location=dev)
     if int(ck["args"]["seed"]) != s:
         raise AssertionError(f"{agree_model}: seed {ck['args']['seed']}, expected {s}")
@@ -137,21 +145,26 @@ def predict_build(b, sel, res_args, agree_model, s=SEED):
     am.load_state_dict(ck["state"])
     bank = np.load(Path(b) / ck["arch"]["memory_dir"] / "bank.npz")
     am.set_bank(bank)
-    p = P3.prepare(e)
-    p["c"] = A.memory_context(b, e, p, ck["arch"]["memory_dir"])
+    ea = LD.load_split(b, "vessel", "test", x=x)                            # as phase5.py --load_model
+    ra = rows_of(ea["meta"]["window_id"], ids)
+    pa = P3.prepare(ea)
+    pa["c"] = A.memory_context(b, ea, pa, ck["arch"]["memory_dir"])
     logits = []
     hook = am.att.register_forward_hook(lambda m, i, o: logits.append(o.detach().cpu().numpy()[..., 0]))
-    out["agree"] = P3.predict(P3.net_fn(am, dev), p)
+    out["agree"] = P3.predict(P3.net_fn(am, dev), pa)[ra]
     hook.remove()
+    g = P5.gates(am, pa, dev)[ra]
+    p = {key: v[ra] for key, v in pa.items()}
+    del ea, pa
     k = ck["arch"]["k"]
     valid = p["c"][:, :k] >= 0
-    z = np.where(valid, np.concatenate(logits), -np.inf)
+    z = np.where(valid, np.concatenate(logits)[ra], -np.inf)
     a = np.exp(z - z.max(1, keepdims=True, initial=-1e30))
     a = np.where(valid, a, 0.0) / np.maximum(np.where(valid, a, 0.0).sum(1, keepdims=True), 1e-30)
-    g = P5.gates(am, p, dev)
     cov = valid.any(1)
     out["switch"] = np.where(cov[:, None, None], out["agree"], out["final"])
-    sel_o = sel.set_index("window_id").loc[e["meta"]["window_id"].to_numpy()]
+    order = rows_of(ids, sel["window_id"].to_numpy())
+    sel_o = sel.set_index("window_id").loc[ids]
     for name in ("final", "lstm", "switch"):
         check_fde(f"{b} {name}", out[name], e["fut"], sel_o[f"fde_{name}_s{s}"])
     if not np.allclose(g, sel_o[f"g_s{s}"].to_numpy(), atol=TOL_G):
