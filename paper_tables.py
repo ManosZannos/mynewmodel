@@ -28,7 +28,7 @@ import pandas as pd
 
 import phase5_final as F5
 
-VERSION = "paper-tables-v0.6"      # v0.6: T2 labels name the source-removal pool of EnvShip Table 5; v0.5: T1 period, area and stage-A counts (as the dataset tables of OE papers); v0.4: T5 Phase 3 final of the switch judge, T6b lr sweep, T7 multimodal; v0.3: spec §12.22 builds, T4 knn_mean / month / stale-memory rows; v0.2: T5, T6
+VERSION = "paper-tables-v0.7"      # v0.7: T8 EnvShip DMA → other sources, T9 Houston-trained (spec §12.30); v0.6: T2 labels name the source-removal pool of EnvShip Table 5; v0.5: T1 period, area and stage-A counts (as the dataset tables of OE papers); v0.4: T5 Phase 3 final of the switch judge, T6b lr sweep, T7 multimodal; v0.3: spec §12.22 builds, T4 knn_mean / month / stale-memory rows; v0.2: T5, T6
 SOURCES = ("dma", "noaa", "piraeus", "norway")
 BUILDS = ("sf_2025-03_4f1af1af", "socal_2025-03_b19c45d7", "houston_2025-03_7bfeb419",          # [1] = SoCal (training)
           "nynj_2025-03_e1f297e0", "miss_2025-03_84fad9f6",
@@ -253,6 +253,49 @@ def t7(mm_json):
     return pd.DataFrame(rows)
 
 
+ZERO_SHOT = {"noaa": 101.5}   # EnvShip v2 §6.1: best published DMA → NOAA without retraining (TCN), envship_run.ZS_TARGETS
+
+
+def t8(xs_dir, envship_dir):
+    """Spec §12.30 Z: DMA-trained M0 / memory model on the other EnvShip sources (their memory, test), paired per
+    seed; next to them the models trained on the target source and the published references."""
+    load = lambda pat: {int(re.search(r"_s(\d+)\.json$", f).group(1)): json.loads(Path(f).read_text(encoding="utf-8"))  # noqa: E731
+                        for f in sorted(glob.glob(pat))}
+    rows = []
+    for s in SOURCES[1:]:
+        xs = {k: load(f"{xs_dir}/es_dma2{s}_{k}_test_s*.json") for k in ("m0", "agree")}
+        if not xs["agree"]:
+            continue
+        ade = {k: {sd: r["metrics"]["ADE"] for sd, r in v.items()} for k, v in xs.items()}
+        d = F5.C._paired(ade["agree"], ade["m0"])
+        ind = {k: [r["metrics"]["ADE"] for r in load(f"{envship_dir}/es_{s}_{k}_test_s*.json").values()] for k in ("m0", "agree")}
+        best, model, dr_paper, _ = PUBLISHED[s]
+        rows.append({"target": s, "seeds": len(d["seeds"]), "coverage": next(iter(xs["agree"].values()))["gate"]["coverage"],
+                     "DR ADE (ours)": next(iter(xs["agree"].values()))["reference"]["dead_reckoning"][0],
+                     "M0 (DMA)": pm(list(ade["m0"].values()), 2), "memory (DMA)": pm(list(ade["agree"].values()), 2),
+                     "memory − M0 (z)": f"{d['mean']:+.2f} ± {d['se']:.2f} ({d['z']})",
+                     "M0 (target)": pm(ind["m0"], 2) if ind["m0"] else None,
+                     "memory (target)": pm(ind["agree"], 2) if ind["agree"] else None,
+                     "published zero-shot": ZERO_SHOT.get(s), "best published": f"{best} ({model})"})
+    return pd.DataFrame(rows)
+
+
+def t9(houston_dir):
+    """Spec §12.30 H: Houston-trained models on the other regions' val, vessels outside the Houston training subset
+    (paper_houston.judge_df); PAGE-Net − Φ3 is H1, the Southern California PAGE-Net is descriptive."""
+    import paper_houston as PH
+    rows = []
+    for f in sorted(glob.glob(f"{houston_dir}/hval_*.parquet")):
+        r = PH.judge_df(pd.read_parquet(f))
+        h, x, e = r["H1"], r.get("houston_minus_socal_switch"), r["fde"]
+        rows.append({"region": region_label(Path(f).stem.removeprefix("hval_")), "windows": r["n"], "CV": e["cv"],
+                     "M0": e["m0"], "Φ3": e["final"], "memory model": e["agree"], "PAGE-Net": e["switch"],
+                     "PAGE-Net − Φ3 (z) [vessel CI]": "{:+.2f} ({}) [{}, {}]".format(h["mean"], h["z"], *h["vessel_boot_ci95"]),
+                     "PAGE-Net, SoCal-trained": e.get("rswitch"),
+                     "Houston − SoCal (z)": None if x is None else f"{x['mean']:+.2f} ({x['z']})"})
+    return pd.DataFrame(rows)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dataset_root", default="dataset")
@@ -267,6 +310,8 @@ def main(argv=None):
     ap.add_argument("--step4_lr", default="reports/phase5_ft_lr*/judge_step4.json",
                     help="judge_step4 του καθενός lr του §12.24· μαζί με το --step4 (lr 1e-4)")
     ap.add_argument("--multimodal", default="reports/multimodal/multimodal_test_both.json")
+    ap.add_argument("--xs_dir", default="reports/envship_xs", help="envship_run.py, μοντέλα του DMA στις άλλες πηγές")
+    ap.add_argument("--houston_dir", default="reports/paper_houston", help="paper_houston.py --run (hval_*.parquet)")
     ap.add_argument("--out_dir", default="reports/paper")
     a = ap.parse_args(argv)
     out = Path(a.out_dir)
@@ -280,6 +325,10 @@ def main(argv=None):
         tables["T6b fine-tuning per lr, val (FDE m)"] = t6_lr(lr_files)
     if Path(a.multimodal).exists():
         tables["T7 multiple hypotheses, test (min-of-K, m)"] = t7(a.multimodal)
+    if glob.glob(f"{a.xs_dir}/es_dma2*_agree_test_s*.json"):
+        tables["T8 EnvShip DMA-trained on other sources, test (ADE m)"] = t8(a.xs_dir, a.envship_dir)
+    if glob.glob(f"{a.houston_dir}/hval_*.parquet"):
+        tables["T9 Houston-trained, val, outside Houston training vessels (FDE m)"] = t9(a.houston_dir)
     md = [f"<!-- {VERSION} -->"]
     for name, t in tables.items():
         t.to_csv(out / f"{name.split()[0]}.csv", index=False)

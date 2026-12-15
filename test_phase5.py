@@ -2421,6 +2421,42 @@ def test_paper_houston_judge_unseen_only_and_count():
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
+
+def test_paper_tables_t8_cross_source_and_t9_houston():
+    """paper_tables v0.7: T8 pairs the DMA-trained memory model and M0 per seed on each other source and puts the
+    target-trained models beside them (not mixed in); T9 reports the Houston models on vessels outside the Houston
+    training subset only, with H1 and the Southern California PAGE-Net."""
+    import paper_tables as PT
+    d = Path(tempfile.mkdtemp())
+    try:
+        (d / "xs").mkdir(), (d / "es").mkdir(), (d / "h").mkdir()
+        for k, (m, a) in enumerate(((95.0, 83.0), (96.0, 83.5), (94.0, 83.1))):
+            for model, v in (("m0", m), ("agree", a)):
+                (d / "xs" / f"es_dma2noaa_{model}_test_s{k}.json").write_text(json.dumps(
+                    {"metrics": {"ADE": v}, "gate": {"coverage": 0.155}, "reference": {"dead_reckoning": [103.65, 257.7]}}),
+                    encoding="utf-8")
+                (d / "es" / f"es_noaa_{model}_test_s{k}.json").write_text(json.dumps({"metrics": {"ADE": v - 3}}), encoding="utf-8")
+        r = PT.t8(str(d / "xs"), str(d / "es")).iloc[0]
+        assert r["target"] == "noaa" and r["seeds"] == 3 and r["memory (DMA)"] == "83.20 ± 0.26"
+        assert r["memory (target)"] == "80.20 ± 0.26" and r["M0 (target)"] == "92.00 ± 1.00"
+        assert r["memory − M0 (z)"].startswith("-11.80") and r["published zero-shot"] == 101.5
+        rng = np.random.default_rng(2)
+        n = 300
+        df = pd.DataFrame({"window_id": np.arange(n), "mmsi": np.repeat(np.arange(30), 10),
+                           "seen_h": (np.repeat(np.arange(30), 10) < 10).astype(np.int8), "fde_cv": 600.0})
+        for s in range(3):
+            for arm, base in (("m0", 550.0), ("final", 500.0), ("agree", 480.0), ("rswitch", 470.0)):
+                df[f"fde_{arm}_s{s}"] = base + rng.normal(0, 3, n)
+            df[f"fde_switch_s{s}"] = np.where(df["seen_h"] == 1, 100.0, 460.0) + s
+        df.to_parquet(d / "h" / "hval_miss_2025-03_84fad9f6.parquet", index=False)
+        r = PT.t9(str(d / "h")).iloc[0]
+        u = df[df["seen_h"] == 0]
+        assert r["region"] == "miss" and r["windows"] == 200
+        assert r["PAGE-Net"] == round(float(u[[f"fde_switch_s{s}" for s in range(3)]].to_numpy().mean()), 2) == 461.0
+        assert r["PAGE-Net − Φ3 (z) [vessel CI]"].startswith("-") and r["Houston − SoCal (z)"].startswith("-")
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
 if __name__ == "__main__":
     k = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else ""
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f) and k in n]

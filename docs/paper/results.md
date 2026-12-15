@@ -6,7 +6,7 @@ checked against paper_tables.py v0.4 (reports/paper/tables.md, 2026-12-13).
 Numbering follows the order of appearance in the text (guide). Assumed placement: Table 1 and Fig. 1 (map) in Section 3,
 Fig. 2 (architecture) in Section 4, Fig. 3 (example trajectories) in Section 6.1.
 Map to paper_tables.py / paper_figures.py ids:
-  Table 2 = T4, Table 3 = T2, Table 4 = T3, Table 5 = T6 + T6b, Table 6 = T5, Table 7 = T7, Table A.1 = inference time (§12.24);
+  Table 2 = T4, Table 3 = T9, Table 4 = T2, Table 5 = T3, Table 6 = T8, Table 7 = T6 + T6b, Table 8 = T5, Table 9 = T7, Table A.1 = inference time (§12.24);
   Fig. 4 = F3_gain_vs_coverage.png, Fig. 5 = F4_data_quantity.png, Fig. 6 = F6_gate_shuffled.png (paper_figures v0.3).
 Open points are marked TODO in comments.
 
@@ -45,18 +45,18 @@ when the draft is ready. -->
 
 ## Abstract
 
-Deep models for vessel trajectory prediction are usually trained and evaluated in the same waters, so a new region
-requires retraining. We propose PAGE-Net, a past-agreement gated experience network that predicts the next 10 min of a
-vessel's track from its last 10 min of Automatic Identification System (AIS) reports. PAGE-Net retrieves trajectories
-of other vessels that passed the same place at a similar course and speed, and a gate weighs them by how well their
-past agrees with the observed past; windows without such trajectories use a model with land and traffic-habit context.
-The network is trained once and transferred to a new region by replacing only its memory. Trained on Southern
-California and tested in new US regions, PAGE-Net reduced the final displacement error at 10 min by 41–107 m (9–16%)
-relative to its memory-less counterpart on five clean test sets. On the EnvShip benchmark, the memory model achieved a
-lower average displacement error than the best published result on all four sources. One day of data from a new
-region, used as memory, outperformed fine-tuning on the same data, and with a wrong memory the gate closed. Inference
-takes about 1.2 ms per vessel on a CPU.
-<!-- 200 words (guide: ≤ 200); numbers from Tables 2, 3, 5 and A.1 -->
+Vessel trajectory predictors are mostly trained and tested in the same waters, so new regions need retraining. We
+propose PAGE-Net, a past-agreement gated experience network that predicts the next 10 min of a vessel's track from its
+last 10 min of Automatic Identification System (AIS) reports. PAGE-Net retrieves trajectories of vessels that passed
+the same place at a similar course and speed, and a gate weighs them by how well their past agrees with the observed
+one; windows without such trajectories use a model with land and traffic-habit context. It is trained once
+and transferred to a new region by replacing only its memory. Trained on Southern California and tested in new US
+regions, PAGE-Net reduced the final displacement error by 41–107 m (9–16%) relative to its memory-less
+counterpart on five clean test sets; the gain remained when Houston was the training region. On the EnvShip benchmark,
+the memory model outperformed the best published average displacement error on all four sources; trained on Danish
+waters with a US memory, it was 18% more accurate than the best published Danish-trained model. One day of
+new-region data used as memory outperformed fine-tuning on it, and with a wrong memory the gate closed.
+<!-- 200 words (guide: ≤ 200); numbers from Tables 2, 3, 4, 6 and 7 -->
 
 Keywords: Vessel trajectory prediction; Automatic identification system; Trajectory retrieval; Memory-augmented
 network; Cross-region transfer; Maritime safety
@@ -102,14 +102,17 @@ the physics prediction according to how well the observed past of each neighbour
 is trained with deliberately wrong neighbours so that it learns to close. Windows without neighbours use the backbone
 with land and traffic-habit context. The network is trained once, in Southern California, and evaluated in seven other
 US regions and in a second season, as well as on the four sources of EnvShip Track A, with every split vessel-disjoint
-and every model choice made on validation data.
+and every model choice made on validation data. To check that the result does not depend on the training data, we also
+train it on Houston and apply the models trained on the Danish source of EnvShip to the other three sources.
 
 The main contributions are as follows:
 
 (1) A trajectory memory with a past-agreement gate that transfers a vessel predictor to new regions without
 retraining: on five clean test sets, PAGE-Net reduces the final displacement error at 10 min by 9–16% relative to the
 same backbone with land and habit context, and on EnvShip the memory model has a lower error than the best published
-result on all four sources.
+result on all four sources. The gain remains when the network is trained on another region, and a model trained on
+Danish waters, given only the memory of US waters, is 18% more accurate there than the best published model trained on
+the same Danish data.
 
 (2) Evidence that the gain comes from the content of the memory and that the gate protects against a wrong memory: with
 shuffled neighbours the gate closes, and the error returns close to that of the model without memory.
@@ -386,7 +389,10 @@ vessel-disjoint. In San Francisco, the vessels shared with the Southern Californ
 Three deviations from the plan are stated explicitly. Criterion 3 of the first preregistration was changed after its
 result. The judge script of one step was committed after the results, although its criteria had been committed before.
 The coverage switch was conceived after validation results had been seen; its validation judgement is therefore only
-indicative, and the test is the real one. <!-- §12.11, §12.13, §12.18 -->
+indicative, and the test is the real one. <!-- §12.11, §12.13, §12.18 --> Two experiments were added after the test
+evaluation, each with criteria committed before its run: training on Houston instead of Southern California, judged on
+validation sets only (Section 6.1), and the DMA models applied to the other three EnvShip sources, which evaluates their
+test sets a second time with other models (Section 6.2). <!-- §12.30 -->
 
 ## 6. Results
 
@@ -435,6 +441,37 @@ month. A fresh memory is better on average (the stale one is worse by 33.4 ± 1.
 vessels: the vessel CI of that difference, [−26.9, 120.1], includes zero. <!-- §12.22 --> In the training region the
 gain is small (Southern California, −7.2 m, *z* = −3.4). <!-- §12.21 -->
 
+To check that the result does not depend on the training region, we trained M0, Φ3 and the memory model again on
+Houston, with the same hyper-parameters and three seeds, and evaluated them on the validation sets of the other seven
+regions (Table 3). To separate the region from the amount of data, the Houston training set was reduced, by vessel, to
+the size of the Southern California one (402,518 against 402,423 windows); it has fewer vessels (629 against 1,792),
+because Houston vessels contribute more windows each. Windows of vessels in the Houston training subset were excluded
+from the evaluation. The criterion, set before the run, required PAGE-Net to outperform Φ3, both trained on Houston,
+with *z* < −3 and a vessel CI below zero in at least five of the seven regions. PAGE-Net did so in all seven, by
+12.9–105.3 m. In South Florida the memory model alone was worse than Φ3 (+6.5 m), and PAGE-Net outperformed Φ3 because
+it uses Φ3 on windows without neighbours. The absolute error depends on the training region: PAGE-Net trained on
+Houston was better than PAGE-Net trained on Southern California in Mississippi Delta (−13.9 m), the region next to
+Houston, and in Hampton Roads (−3.0 m), equal in San Francisco (+0.2 m) and worse in New York–New Jersey, Pacific
+Northwest and South Florida (+23.0 to +49.9 m). <!-- §12.30 -->
+
+Table 3
+Validation FDE at 10 min of the models trained on Houston, in m, mean over three seeds (0–2), on windows of vessels
+outside the Houston training subset. PAGE-Net − Φ3 is the paired per-seed difference ± its standard error, with *z* and
+the 95% vessel bootstrap CI. The last column gives PAGE-Net trained on Southern California (Table 2) on the same
+windows. <!-- T9; §12.30 -->
+
+| Region | Windows | CV | M0 | Φ3 | Memory model | PAGE-Net | PAGE-Net − Φ3 | PAGE-Net, trained on Southern California |
+|---|---|---|---|---|---|---|---|---|
+| San Francisco (Mar.) | 21,596 | 655.1 | 524.9 | 455.6 | 445.2 | 432.1 | −23.5 ± 0.5 (*z* = −46.9, [−33.5, −9.9]) | 431.9 |
+| Hampton Roads | 58,131 | 663.0 | 519.7 | 430.9 | 392.0 | 378.2 | −52.7 ± 0.8 (*z* = −63.5, [−80.0, −28.9]) | 381.1 |
+| South Florida | 83,318 | 550.4 | 526.2 | 472.8 | 479.4 | 459.9 | −12.9 ± 0.6 (*z* = −20.5, [−18.7, −8.0]) | 409.9 |
+| Pacific Northwest | 92,274 | 955.9 | 751.0 | 638.4 | 592.7 | 572.4 | −66.0 ± 4.9 (*z* = −13.6, [−101.7, −39.9]) | 542.5 |
+| Southern California | 38,654 | 753.9 | 618.7 | 560.8 | 553.2 | 543.2 | −17.6 ± 0.1 (*z* = −287.2, [−28.2, −8.9]) | 490.4<sup>a</sup> |
+| New York–New Jersey | 80,370 | 1060.0 | 830.7 | 687.1 | 591.5 | 581.8 | −105.3 ± 2.6 (*z* = −41.3, [−149.8, −65.5]) | 558.8 |
+| Mississippi Delta | 175,512 | 841.6 | 627.6 | 441.7 | 382.1 | 370.1 | −71.6 ± 1.3 (*z* = −56.2, [−83.5, −61.6]) | 383.9 |
+
+<sup>a</sup> Training region of that model.
+
 Fig. 3 shows test windows chosen by a fixed rule rather than by hand. In the windows typical of each clean test region
 (panels a–d) PAGE-Net is closer to the ground truth than Φ3; in panel (c) the gate is almost closed (*g* = 0.06), so
 the gain there comes from the physics branch of the memory model rather than from the retrieved trajectories. Panel (e) shows a
@@ -460,9 +497,9 @@ no ground-truth point deeper than 25 m on land; numbers from F5_examples.csv -->
 We first verified that our use of the benchmark reproduces the published results. Our DR and CV reproduce every column
 of Table 3 of the EnvShip paper on DMA to the published decimal, the window and vessel counts match its Table 2, and
 the strata use the labels of the authors' code. <!-- §12.21; arXiv 2606.15240 v2 -->
-Table 3 compares our models with the published results.
+Table 4 compares our models with the published results.
 
-Table 3
+Table 4
 EnvShip Track A, test ADE and FDE, in m, reported as mean ± standard deviation over five seeds. DR is given as our value
 / the value of the EnvShip paper. <!-- T2; §12.21 -->
 
@@ -487,9 +524,9 @@ convolutional network.
 Both preregistered criteria are met in all four sources: the memory model has a lower ADE than the best published result
 and a lower ratio to DR, and it outperforms our M0 with *z* < −3. <!-- §12.21 --> On DMA, our M0 alone already
 outperforms every model in Table 3 of the EnvShip paper (81.97 m against 85.5 m), and the memory reduces the ADE by a
-further 13 m. Table 4 breaks the DMA result down by the strata of the EnvShip paper.
+further 13 m. Table 5 breaks the DMA result down by the strata of the EnvShip paper.
 
-Table 4
+Table 5
 ADE on the DMA test set by the strata of Table 3 of the EnvShip paper, in m: ours / best value in that column of the
 EnvShip table. <!-- T3; §12.21 -->
 
@@ -497,7 +534,7 @@ EnvShip table. <!-- T3; §12.21 -->
 |---|---|---|---|---|---|---|---|
 | 13.94 / 15.9 | 33.15 / 40.5 | 27.0 / **26.5** (DR) | 86.78 / 94.4 | 231.31 / 275.8 | 67.0 / 82.2 | 105.34 / 144.9 | 136.44 / **134.6** (SDF) |
 
-Table 4 shows that the memory model is slightly worse only on easy windows, where DR is better by 0.5 m, and on the 15
+Table 5 shows that the memory model is slightly worse only on easy windows, where DR is better by 0.5 m, and on the 15
 harbour windows. The gain over M0 follows memory coverage (Fig. 4): Piraeus has 80% coverage and the largest relative
 gain (−19.8%), and Norway has 7% coverage and the smallest (−0.8%). The same pattern appears in our regions, from
 Houston (83% coverage, −26.6%) to South Florida (40%, −8.6%), with Southern California, the training region, as the
@@ -513,6 +550,35 @@ clean test sets and open markers test sets used in earlier phases. The two panel
 M0, backbone without memory; Φ3, M0 with the land and habit context; ADE, average displacement error; FDE, final
 displacement error at 10 min.
 
+The EnvShip paper also applies models trained on DMA to NOAA without retraining; the best of them reaches 101.5 m ADE
+(TCN, 87.0 m on DMA) (Ma et al., 2026). We applied our M0 and memory model trained on DMA, unchanged, to the other
+three sources, with the memory built from the training split of each target source (Table 6). The comparison with the
+published result is not strictly zero-shot: those models use no NOAA data, whereas ours uses the NOAA training
+trajectories as memory, although its weights are not changed. The criteria were set before the runs: the memory model
+had to outperform M0 with *z* < −3 on the validation set of each target source, and its NOAA test ADE had to be below
+101.5 m. Both were met (validation: −13.2, −32.5 and −3.0 m; *z* ≤ −8.6). <!-- §12.30 -->
+
+Table 6
+EnvShip Track A, test ADE of the models trained on DMA and applied to the other sources with the memory of the target
+source, in m, reported as mean ± standard deviation over five seeds. Memory − M0 is the paired per-seed difference ± its
+standard error, with *z*. The last two columns repeat the memory model trained on the target source (Table 4) and the
+best published result. <!-- T8; §12.30 -->
+
+| Target source | Coverage (%) | DR | M0 (DMA) | Memory model (DMA) | Memory − M0 (*z*) | Memory model trained on target | Best published |
+|---|---|---|---|---|---|---|---|
+| NOAA | 15.5 | 103.65 | 94.97 ± 0.34 | **83.21 ± 0.64** | −11.75 ± 0.33 (−36.2) | 82.05 ± 0.62 | 101.5 (TCN trained on DMA); 91.7<sup>a</sup> |
+| Piraeus | 80.3 | 194.66 | 183.63 ± 0.89 | 157.14 ± 1.80 | −26.49 ± 0.62 (−42.4) | 133.58 ± 0.40 | 142.1<sup>a</sup> |
+| Norway | 7.4 | 108.36 | 107.58 ± 1.69 | 105.55 ± 0.67 | −2.03 ± 0.55 (−3.7) | 100.63 ± 0.51 | 108.4 (DR) |
+
+<sup>a</sup> Trained on three sources including the target (Table 4, footnote a).
+
+On NOAA, the DMA model with the NOAA memory reached 83.21 m, 18% below the best published model trained on DMA and
+1.2 m from our memory model trained on NOAA. The memory reduced the error of the DMA model on all three sources, most
+on Piraeus (−26.5 m, 80% coverage) and least on Norway (−2.0 m, 7% coverage). The transfer does not close the gap
+everywhere: on Piraeus the DMA model remained 23.6 m behind the memory model trained on Piraeus and above the best
+published result (142.1 m), and on Norway it was 4.1 m worse than our M0 trained on Norway, although better than DR.
+<!-- §12.30 -->
+
 ### 6.3 Data needed in a new region: memory versus fine-tuning
 
 All results in this section are on validation sets. The evaluation windows are those of Houston, Mississippi Delta and
@@ -522,7 +588,7 @@ alternatives. The alternatives are fine-tuning the M0 trained on Southern Califo
 rates per region and *N* (selected on the same evaluation windows, which deliberately favours fine-tuning), and training
 M0 from scratch. <!-- §12.14, §12.24 -->
 
-Fig. 5 shows the FDE of the three approaches against *N*, and Table 5 gives the difference between the memory and the
+Fig. 5 shows the FDE of the three approaches against *N*, and Table 7 gives the difference between the memory and the
 best fine-tuning. The memory is better at every *N* in every region, and the preregistered criterion is met in all three
 regions: at *N* = 7, the memory outperforms the best-tuned fine-tuning with a vessel CI below zero. <!-- §12.24 --> With a
 single day of data, the memory already outperforms an M0 trained on all days of the region, which scores 427.9, 572.4
@@ -539,7 +605,7 @@ no training. Fine-tuning: the M0 trained on Southern California, fine-tuned on t
 learning rates per region and *N*. From scratch: M0 trained on the *N* days. Dashed line: M0 trained on all days of the
 region. Mean of three seeds; *N* on a logarithmic axis. FDE, final displacement error; M0, backbone without memory; lr, learning rate.
 
-Table 5
+Table 7
 Validation FDE difference between the memory and the best fine-tuning, in m, with the 95% vessel bootstrap CI (mean of
 three seeds). Negative values favour the memory. <!-- T6, T6b; §12.15, §12.24, §12.14 -->
 
@@ -562,9 +628,9 @@ from −229 to −336 m and from −351 to −422 m, respectively. <!-- §12.14 
 
 ### 6.4 Memory content and the gate
 
-Table 6 reports the validation ablations.
+Table 8 reports the validation ablations.
 
-Table 6
+Table 8
 Validation FDE at 10 min, in m, mean of three seeds; in parentheses, the mean gate *g* on covered windows. The best result
 in each column is in bold. <!-- T5; §12.13, §12.15, §12.17, §12.18 -->
 
@@ -597,7 +663,7 @@ is within 0.7–4.2% of its FDE with the gate off. This robustness costs 0.7–1
 preregistered limit of 1%. <!-- §12.13, §12.15 -->
 
 Fig. 6 shows the distribution of *g* in the three transfer regions. With a shuffled memory the gate closes almost
-completely: the median *g* is at most 0.03 in every tier and region, and the means in Table 6 (0.07–0.15) come from a
+completely: the median *g* is at most 0.03 in every tier and region, and the means in Table 8 (0.07–0.15) come from a
 small tail of windows. With the correct memory, *g* rises with difficulty, from a median of 0.76, 0.71 and 0.13 on easy
 windows to 0.97, 0.94 and 0.87 on hard windows in Houston, Mississippi Delta and New York–New Jersey. On easy windows,
 where CV is already accurate, the model relies more on the physics branch, especially in New York–New Jersey, where
@@ -649,10 +715,10 @@ already been proposed for AIS with a memory-augmented network (Koo et al., 2026)
 supplement, not as a contribution. <!-- §13 --> The anchors were corrected once on validation, before the
 test: in the first version, near-stationary windows turned GPS noise into outlier anchors. <!-- §12.29 -->
 
-Table 7
+Table 9
 Test min-of-*K* error, in m: minFDE for our regions and minADE for EnvShip. Memory − anchors compares, at *K* = 6, with the
 same procedure without the neighbour branches, with the 95% vessel bootstrap CI. The single hypothesis (*K* = 1) is the
-deterministic prediction of Tables 2 and 3. <!-- T7; §12.29 -->
+deterministic prediction of Tables 2 and 4. <!-- T7; §12.29 -->
 
 | Region | *K* = 3 | *K* = 6 | Anchors only, *K* = 6 | Memory − anchors, *K* = 6 |
 |---|---|---|---|---|
@@ -666,7 +732,7 @@ deterministic prediction of Tables 2 and 3. <!-- T7; §12.29 -->
 | Piraeus (ADE) | 108.9 | 98.1 | 106.6 | −8.56 [−11.25, −5.32] |
 | Norway (ADE) | 86.9 | 78.8 | 80.2 | −1.32 [−2.92, −0.35] |
 
-The neighbour branches are better hypotheses than generic motion anchors in all nine regions. The gain is concentrated
+The neighbour branches are better hypotheses than generic motion anchors in all nine regions (Table 9). The gain is concentrated
 on covered and hard windows (hard windows: −141 to −445 m in our regions). On easy windows the memory adds nothing: the
 CI includes zero or the difference is slightly positive (Norway, +0.26 m ADE).
 
@@ -683,11 +749,14 @@ replacing its memory and habit map. Model choices were made on validation data, 
 On the five clean test sets, PAGE-Net reduced the FDE at 10 min relative to Φ3 by 41.0–106.6 m (9–16%), with every
 vessel bootstrap CI below zero, and it outperformed Φ3, M0 and the LSTM in all nine regions. A memory nine months old
 still reduced the FDE by 64.2 m in San Francisco in December. On the four sources of EnvShip Track A, the memory model
-achieved a lower ADE than the best published result (on DMA, 68.90 m against 85.5 m). In a new region, one day of data
+achieved a lower ADE than the best published result (on DMA, 68.90 m against 85.5 m). Trained on DMA and given only
+the memory of NOAA, it reached 83.21 m on NOAA, against 101.5 m for the best published model trained on DMA. Trained on
+Houston instead of Southern California, PAGE-Net outperformed Φ3 on the validation sets of all seven other regions,
+although the absolute error changed with the training region. In a new region, one day of data
 used as memory outperformed an M0 trained on all days of the region, and with seven days the memory outperformed the
 best-tuned fine-tuning by 125–193 m. The gain comes from the content of the memory: with shuffled neighbours the
 past-agreement gate closes (mean *g* 0.07–0.15), at a cost of at most 1% FDE with a correct memory. Inference takes about
-1.2 ms per vessel on a CPU. <!-- Tables 2, 3, 5, 6, A.1; Sections 6.1–6.4 -->
+1.2 ms per vessel on a CPU. <!-- Tables 2–4, 6–8, A.1; Sections 6.1–6.4 -->
 
 The study has limitations. First, the gain exists only where the memory covers the query: uncovered windows fall back to
 Φ3, and with a sparse memory the gain vanishes (Norway, 7% coverage, 0.8 m). Most uncovered hard windows are turns
@@ -695,8 +764,10 @@ whose direction could not be predicted from the information available at *t*<sub
 on easy windows; it stays within 2 m of it. Third, the gate cannot detect a memory that matches the observed past but
 not the future, such as a route that changed after the memory was collected, and when the neighbours diverge the model
 remains far from an oracle that picks the best neighbour (291 m against 154 m on covered windows in Houston). Fourth,
-the model was trained on one region and one month, the regions are US coastal waters and the four EnvShip sources, the
-horizon is 10 min, and the main prediction is deterministic. Fifth, the memory must be kept current: in San Francisco in
+the main model was trained on one region and one month; training on Houston kept the gain over Φ3 but changed the
+absolute error by −13.9 to +49.9 m, and the transfer from DMA did not reach the models trained on Piraeus and Norway.
+The regions are US coastal waters and the four EnvShip sources, the horizon is 10 min, and the main prediction is
+deterministic. Fifth, the memory must be kept current: in San Francisco in
 December, the memory of the same month outperformed the one nine months older by 33.4 m on average.
 <!-- Sections 6.1, 6.4, 6.5 -->
 
