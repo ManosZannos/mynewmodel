@@ -2,7 +2,7 @@
 Draft: Method, protocol and results. Status: first draft (2026-12-13), reformatted to the Ocean Engineering Guide for
 Authors (docs/papers/oe_guide.txt) and the published OE papers in docs/papers.
 Every number comes from docs/specification.md; the section is given in an HTML comment next to it. The tables were
-checked against paper_tables.py v0.4 (reports/paper/tables.md, 2026-12-13).
+checked against paper_tables.py v0.4 (reports/paper/tables.md, 2026-12-13); Tables 3 and 6 against v0.7 (2026-12-15).
 Numbering follows the order of appearance in the text (guide). Assumed placement: Table 1 and Fig. 1 (map) in Section 3,
 Fig. 2 (architecture) in Section 4, Fig. 3 (example trajectories) in Section 6.1.
 Map to paper_tables.py / paper_figures.py ids:
@@ -301,7 +301,7 @@ the final displacement error at 10 min (FDE, m) on the headline windows. On EnvS
 the average displacement error (ADE) and FDE over 30 points at 20 s intervals. <!-- §4.2, §12.6, §12.21 -->
 
 The backbone, M0, is a temporal convolutional network (TCN). It works in the course frame of the vessel at the end of the
-observation and predicts a residual on top of constant velocity (CV). <!-- §12.9 --> The Phase 3 model, Φ3, adds a
+observation and predicts a residual on top of constant velocity (CV). <!-- §12.9 --> The context model, Φ3, adds a
 polar context around the vessel: 16 sectors of 22.5°, each with the time to reach land at the current speed (capped at
 20 min) and a habit value from a 250 m traffic map built from the training data of the region. <!-- §5.1, §12.9 -->
 
@@ -337,7 +337,7 @@ neighbour count divided by 16, the spread of the neighbour endpoints, and the at
 *m*<sub>*j*</sub>. <!-- §12.13, §12.15 --> During training, 25% of the covered windows receive the neighbours of another, randomly
 chosen covered window, so that the gate learns to close when the retrieved trajectories do not match the observed
 past. The 25% was fixed, not tuned. <!-- §12.15 --> The loss is the Huber loss on the predicted positions, with the
-Phase 3 training protocol (early stopping on 10% of the training vessels). <!-- §12.13 --> We call this the memory model. <!-- code: phase5_agree (agree) -->
+training protocol of M0 (Section 5.2). <!-- §12.13 --> We call this the memory model. <!-- code: phase5_agree (agree) -->
 
 ### 4.4 Coverage switch: PAGE-Net
 
@@ -367,6 +367,8 @@ softmax weights *a*<sub>*j*</sub>; the gate *g*, with σ the logistic sigmoid, m
 
 ## 5. Experimental protocol
 
+### 5.1 Evaluation design
+
 Every model choice and threshold was decided on the validation sets of the development regions (Southern California,
 Houston, New York–New Jersey and Mississippi Delta), and each criterion was committed to the repository before the run
 it judges. <!-- §12.11–§12.21 --> The test sets were evaluated once. <!-- §12.21, §12.22 --> The test sets of the
@@ -386,13 +388,32 @@ Memory entries must have ended at least 24 h before *t*<sub>0</sub>, the query's
 vessel-disjoint. In San Francisco, the vessels shared with the Southern California training set fall into the training
 (memory) split only, so no test window comes from them. <!-- §12.12, §12.21 -->
 
-Three deviations from the plan are stated explicitly. Criterion 3 of the first preregistration was changed after its
-result. The judge script of one step was committed after the results, although its criteria had been committed before.
+Three deviations from the plan are stated explicitly. The first preregistered check, whether retrieval alone helps, required unlearned
+retrieval to outperform Φ3 also on easy windows of busy areas; it failed in two of four regions and was set aside
+after its result, because deciding when to ignore the memory is the task of the gate. The judge script of one step was committed after the results, although its criteria had been committed before.
 The coverage switch was conceived after validation results had been seen; its validation judgement is therefore only
 indicative, and the test is the real one. <!-- §12.11, §12.13, §12.18 --> Two experiments were added after the test
 evaluation, each with criteria committed before its run: training on Houston instead of Southern California, judged on
 validation sets only (Section 6.1), and the DMA models applied to the other three EnvShip sources, which evaluates their
 test sets a second time with other models (Section 6.2). <!-- §12.30 -->
+
+### 5.2 Implementation details
+
+All networks were implemented in PyTorch and trained on one NVIDIA RTX 4090 GPU with one protocol, fixed before the
+first experiment and not tuned for our model: Adam with an initial learning rate of 1 × 10<sup>−3</sup>, halved when the
+early-stopping error has not improved by more than 0.1 m for 3 epochs; batch size 1024; gradient-norm clipping at 1.0;
+and at most 200 epochs, with early stopping after 8 epochs without such an improvement and a return to the best epoch.
+The early-stopping error is the ADE on the windows of 10% of the training vessels, chosen by a hash of the MMSI; these
+vessels are not used for training and are not in the memory. M0 stopped after 21–35 epochs. <!-- phase3.py
+train(); arguments and epochs read from reports/phase3_rtx/m0_*_s[0-2].json (35, 21, 29 epochs) --> The TCN encoder has a 1 × 1 input
+convolution and three causal residual convolutions with kernel 3, dilations 1, 2 and 4 and 128 channels, so that its
+receptive field (15 steps) covers the 11 observed steps; its output at *t*<sub>0</sub> feeds a two-layer MLP head whose
+last layer is initialised to zero, so that the untrained network equals CV. In Φ3 the polar context passes through a
+128-unit layer and is concatenated with the encoding. The neighbour MLP and the gate of the memory model have two layers
+of 128 units. M0, Φ3 and the memory model are trained with the Huber loss on the Euclidean position error, with a
+threshold of 100 m. The LSTM baseline has two layers of 128 units with dropout 0.1 and is trained with the mean
+Euclidean error under the same protocol. The same settings were used on EnvShip and for the models trained on Houston.
+<!-- phase3.py (DILATIONS, HUBER_M), phase5_agree.py, baselines.make_lstm, envship_run.py, paper_houston (spec §12.30) -->
 
 ## 6. Results
 
@@ -450,9 +471,10 @@ from the evaluation. The criterion, set before the run, required PAGE-Net to out
 with *z* < −3 and a vessel CI below zero in at least five of the seven regions. PAGE-Net did so in all seven, by
 12.9–105.3 m. In South Florida the memory model alone was worse than Φ3 (+6.5 m), and PAGE-Net outperformed Φ3 because
 it uses Φ3 on windows without neighbours. The absolute error depends on the training region: PAGE-Net trained on
-Houston was better than PAGE-Net trained on Southern California in Mississippi Delta (−13.9 m), the region next to
-Houston, and in Hampton Roads (−3.0 m), equal in San Francisco (+0.2 m) and worse in New York–New Jersey, Pacific
-Northwest and South Florida (+23.0 to +49.9 m). <!-- §12.30 -->
+Houston was better than PAGE-Net trained on Southern California in Mississippi Delta (−13.9 m, *z* = −38.9), the
+region next to Houston, marginally better in Hampton Roads (−3.0 m, *z* = −3.2), equal in San Francisco (+0.2 m,
+*z* = 0.2) and worse in New York–New Jersey, Pacific Northwest and South Florida (by 23–50 m, *z* = 4.5–12.8).
+<!-- §12.30; T9, paper_tables v0.7, server run 2026-12-15 -->
 
 Table 3
 Validation FDE at 10 min of the models trained on Houston, in m, mean over three seeds (0–2), on windows of vessels
@@ -517,7 +539,10 @@ for DMA (210.3 m). <!-- Table 3 and Table 5 of EnvShip v2 checked against the us
 in the Hugging Face model card mark000071/transformer-ship-traj-pred (not peer-reviewed, found after preregistration):
 DMA 78.74, NOAA 97.12, Piraeus 139.82, Norway 106.61; ours lower by 12.5%, 15.5%, 4.5%, 5.6%. Card minADE@6:
 48.5, 61.1, 89.2, 71.7 (metric undefined; linked repository 404 on 13 December 2026). Keep for the response to
-reviewers. Spec §12.21. -->
+reviewers. Spec §12.21.
+Literature check 2026-12-15: no newer peer-reviewed Track A result found. github.com/SpyrosD3v25/trajectory_forecasting
+reports test ADE 50.37 m (GRU) on the "compact" DMA/NOAA lite_v1 subsets of EnvShip-Bench (test 3,262 windows), not on
+Track A and not published; not comparable. -->
 Model names in the third column are those of the EnvShip paper: SDF, signed-distance field; TCN, temporal
 convolutional network.
 
@@ -650,7 +675,7 @@ in each column is in bold. <!-- T5; §12.13, §12.15, §12.17, §12.18 -->
 | Joint memory and land/habit physics<sup>b</sup> | **484.7** | 318.5 | 571.9 | 403.0 |
 | PAGE-Net (memory model if covered, else Φ3) | 490.4 | **309.7** | **558.7** | **383.9** |
 
-<sup>a</sup> Seeds 0–2, the seeds shared with the memory model, as in PAGE-Net. Φ3 was trained with seeds 0–5 in Phase 3; their
+<sup>a</sup> Seeds 0–2, the seeds shared with the memory model, as in PAGE-Net. Φ3 was originally trained with seeds 0–5; their
 mean is 498.6, 390.3, 710.1 and 523.1 m (at most 2.2 m different), which changes no comparison.
 <sup>b</sup> Not adopted: on covered windows it was worse than the memory model by 10–23 m in the three transfer regions. <!-- §12.17 -->
 
@@ -765,7 +790,7 @@ on easy windows; it stays within 2 m of it. Third, the gate cannot detect a memo
 not the future, such as a route that changed after the memory was collected, and when the neighbours diverge the model
 remains far from an oracle that picks the best neighbour (291 m against 154 m on covered windows in Houston). Fourth,
 the main model was trained on one region and one month; training on Houston kept the gain over Φ3 but changed the
-absolute error by −13.9 to +49.9 m, and the transfer from DMA did not reach the models trained on Piraeus and Norway.
+absolute error by −14 to +50 m, and the transfer from DMA did not reach the models trained on Piraeus and Norway.
 The regions are US coastal waters and the four EnvShip sources, the horizon is 10 min, and the main prediction is
 deterministic. Fifth, the memory must be kept current: in San Francisco in
 December, the memory of the same month outperformed the one nine months older by 33.4 m on average.

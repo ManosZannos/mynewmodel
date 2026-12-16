@@ -1579,7 +1579,7 @@ def test_paper_figures_f1_architecture():
     from PIL import Image
     t = PF.f1_texts()
     assert "≤ 250 m" in t["ret"] and "22.5°" in t["ret"] and "≤ 1.5" in t["ret"] and "24 h" in t["ret"]
-    assert "16 neighbours" in t["nbs"] and "25%" in t["train"] and "16 sectors" in t["switch"]
+    assert "16 neighbors" in t["nbs"] and "25%" in t["train"] and "16 sectors" in t["switch"]
     assert "PAGE-Net" in t["switch"] and "final model" not in t["switch"]    # v0.5: name of the final model
     old = C.CFG["radius_m"]
     try:
@@ -2456,6 +2456,63 @@ def test_paper_tables_t8_cross_source_and_t9_houston():
         assert r["PAGE-Net − Φ3 (z) [vessel CI]"].startswith("-") and r["Houston − SoCal (z)"].startswith("-")
     finally:
         shutil.rmtree(d, ignore_errors=True)
+
+def test_paper_docx_markdown_and_review_format():
+    """paper_docx v0.1: comments and working notes leave the markdown; tables get 8 pt text and widths that keep
+    numbers on one line; a wide table goes with its caption and footnotes on a landscape page; line numbers on."""
+    import re
+    import zipfile
+    import paper_docx as PD
+    md = ("# T\n\nA<sup>a,*</sup> x<sub>0</sub> <!-- note\nTODO -->\n\n![](f.png)\n\n"
+          "## Remaining before this section is final\n\n- [ ] secret")
+    out = PD.to_pandoc_md(md)
+    assert "A^a,*^ x~0~" in out and "![](f.png){width=100%}" in out
+    assert "TODO" not in out and "secret" not in out and "Remaining" not in out
+
+    def p(t, sup=False):
+        r = '<w:rPr><w:vertAlign w:val="superscript" /></w:rPr>' if sup else ""
+        return f'<w:p><w:pPr><w:pStyle w:val="BodyText" /></w:pPr><w:r>{r}<w:t>{t}</w:t></w:r></w:p>'
+
+    def tbl(rows):
+        tr = "".join("<w:tr>" + "".join(f'<w:tc><w:tcPr /><w:p><w:pPr><w:pStyle w:val="Compact" /></w:pPr><w:r>'
+                                          f"<w:t>{c}</w:t></w:r></w:p></w:tc>" for c in r) + "</w:tr>" for r in rows)
+        return f'<w:tbl><w:tblPr><w:tblW w:type="pct" w:w="5000" /></w:tblPr><w:tblGrid></w:tblGrid>{tr}</w:tbl>'
+
+    doc = ("<w:document><w:body>" + p("Table 1. Narrow") + tbl([["Region", "ADE"], ["socal", "576.20 ± 1.80"]])
+           + p("Middle") + p("Table 2. Wide") + tbl([[f"c{k}" for k in range(12)], ["576.20 ± 1.80"] * 12])
+           + p("a", sup=True) + p("Closing") + "<w:sectPr></w:sectPr>\n  </w:body></w:document>")
+    sty = ('<w:styles><w:spacing w:before="180" w:after="180" /><w:tblInd w:w="0" w:type="dxa" />'
+           '<w:left w:w="108" w:type="dxa" /></w:styles>')
+    d = Path(tempfile.mkdtemp())
+    try:
+        f = str(d / "x.docx")
+        with zipfile.ZipFile(f, "w") as z:
+            z.writestr("word/document.xml", doc), z.writestr("word/styles.xml", sty)
+        PD.format_docx(f)
+        with zipfile.ZipFile(f) as z:
+            t, s = z.read("word/document.xml").decode(), z.read("word/styles.xml").decode()
+        assert 'w:line="480"' in s and 'w:styleId="TableText"' in s and 'w:left w:w="57"' in s
+        assert "Compact" not in t and t.count("lnNumType") == 3 and t.count('w:orient="landscape"') == 1
+        land = t.index('w:orient="landscape"')
+        assert t.index("Middle") < t.index("Table 2. Wide") < t.index(">a<") < land < t.index("Closing")
+        w = [int(x) for x in re.findall(r'<w:gridCol w:w="(\d+)" />', t[:t.index("Middle")])]
+        assert len(w) == 2 and w[1] >= 14 * PD.CHAR and sum(w) <= PD.W - 2 * PD.M
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+def test_paper_figure_text_is_american_english():
+    """Text drawn in the paper figures (string literals, not dict keys or docstrings) uses American spelling."""
+    import ast, re
+    bad = []
+    for f in ("paper_figures.py", "paper_examples.py"):
+        tree = ast.parse(Path(f).read_text(encoding="utf-8"))
+        skip = {id(n.slice) for n in ast.walk(tree) if isinstance(n, ast.Subscript)}
+        skip |= {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Expr)}
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in skip:
+                if re.search(r"neighbour|colour|behaviour|harbour|grey|centre|metre", n.value, re.I):
+                    bad.append((f, n.value))
+    assert not bad, bad
 
 if __name__ == "__main__":
     k = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else ""

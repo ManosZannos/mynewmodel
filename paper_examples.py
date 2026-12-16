@@ -36,7 +36,7 @@ import paper_figures as PF
 import phase3 as P3
 import phase5_ceiling as C
 
-VERSION = "paper-examples-v0.7"   # v0.7: final model named PAGE-Net in the legend
+VERSION = "paper-examples-v0.8"   # v0.8: American spelling in the legend; v0.7: final model named PAGE-Net in the legend
                                   # v0.6: zoom on the future (last 3 observed points), past may leave the panel
                                   # v0.5: land of stage C (rivers and docks cut out) drawn with its holes
                                   # v0.4: tolerance 1 m, deviations logged next to the seed 0 − seed 1 difference
@@ -302,7 +302,7 @@ def plot_examples(panels, path):
         PF._panel(ax, k)
     handles = [Line2D([], [], color=PF.INK, marker="o", markersize=1.5, linewidth=1.0, label="observed"),
                Line2D([], [], color=PF.INK, linestyle="--", linewidth=1.0, label="ground truth"),
-               Line2D([], [], color=PF.INK2, linewidth=0.5, label="retrieved neighbours")]
+               Line2D([], [], color=PF.INK2, linewidth=0.5, label="retrieved neighbors")]
     handles += [Line2D([], [], color=c, linewidth=1.1, label=lab) for _, c, lab in ARMS]
     fig.legend(handles=handles, frameon=False, fontsize=PF.FS_SMALL, loc="upper center", ncol=6)
     fig.tight_layout(rect=(0, 0, 1, 0.95))

@@ -25,7 +25,7 @@ import pandas as pd
 import paper_tables as PT
 import phase5_final as F5
 
-VERSION = "paper-figures-v0.5"   # v0.5: final model named PAGE-Net in F1 and F3
+VERSION = "paper-figures-v0.6"   # v0.6: American spelling in F1 (neighbor); v0.5: final model named PAGE-Net in F1 and F3
                                   # v0.2: no titles or notes inside the figures (captions go in the text), panels (a), (b), …
                                  # v0.3: Guide for Authors sizes: drawn at final width, PNG at 1000 dpi; full names
                                  # v0.4: F1 architecture diagram
@@ -142,15 +142,15 @@ def f1_texts(gap_h=24.0):
         "mem": "Memory of the region\ntraining windows:\nfuture, past, speed",
         "ret": (f"Retrieval\ndistance ≤ {c['radius_m']:g} m\n|Δcourse| ≤ {c['course_deg']:g}°\n"
                 f"speed ratio ≤ {c['speed_ratio']:g}\nended ≥ {gap_h:g} h before $t_0$\nanother vessel"),
-        "nbs": (f"$k$ ≤ {c['k']} neighbours\nfuture $R_j$ in the query frame\n"
+        "nbs": (f"$k$ ≤ {c['k']} neighbors\nfuture $R_j$ in the query frame\n"
                 "$d$, Δcourse, ln $r$\npast disagreement $m_j$"),
-        "nmlp": "Neighbour MLP\nsoftmax weights $a_j$",
+        "nmlp": "Neighbor MLP\nsoftmax weights $a_j$",
         "gate": "Gate MLP\n$g = \\sigma(\\cdot)$",
         "mix": "$\\hat{y} = g\\,\\hat{y}_{\\mathrm{mem}}$\n$+\\,(1-g)\\,\\hat{y}_{\\mathrm{phys}}$",
         "train": (f"Training only: {100 * A.CORRUPT:g}% of the covered windows\n"
-                  "receive the neighbours of another window"),
-        "switch": ("Coverage switch of PAGE-Net: a window with at least one neighbour uses the model above; a window "
-                   f"without\nneighbours uses Φ3, the M0 with a polar field of {D.DEFAULTS['K']} sectors "
+                  "receive the neighbors of another window"),
+        "switch": ("Coverage switch of PAGE-Net: a window with at least one neighbor uses the model above; a window "
+                   f"without\nneighbors uses Φ3, the M0 with a polar field of {D.DEFAULTS['K']} sectors "
                    "(time to land, traffic habit of the region)"),
     }
 
