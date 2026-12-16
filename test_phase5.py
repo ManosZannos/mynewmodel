@@ -2500,6 +2500,49 @@ def test_paper_docx_markdown_and_review_format():
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
+def test_paper_strata_join_and_switch_minus_phi3():
+    """paper_strata v0.1: transceiver and gap come from the build for the given window_ids (any order) and match
+    the loader; each stratum gets PAGE-Net − Φ3 as the paired per-seed difference, on the primary (unseen) set."""
+    import paper_strata as PS
+    d = Path(tempfile.mkdtemp())
+    try:
+        _stageF(d)
+        wp = d / "stageB" / "windows.parquet"
+        w = LD._read_tab(wp)
+        ids = LD.load_split(str(d), "vessel", "val")["meta"]["window_id"].to_numpy()[::-1]
+        w.loc[w["window_id"] == ids[0], "transceiver"] = "B"       # one class B window
+        w.to_parquet(wp, index=False) if wp.exists() else w.to_csv(wp.with_name("windows.csv.gz"), index=False)
+        x = LD.load_rows(str(d))
+        r0 = int(w.loc[w["window_id"] == ids[1], "row0"].iloc[0])
+        x.loc[x.index[r0 + LD.OBS + 3], "GAP_IMP"] = 1               # one bridged gap in a predicted minute
+        load_rows, PS.LD.load_rows = PS.LD.load_rows, lambda b, s=None: x
+        try:
+            s = PS.build_strata(str(d), ids)
+        finally:
+            PS.LD.load_rows = load_rows
+        ev = LD.load_split(str(d), "vessel", "val", x=x)
+        meta = ev["meta"].set_index("window_id")
+        assert set(s["transceiver"]) == {"A", "B"} and set(s["gap"]) == {"any", "none"}
+        assert (s["window_id"].to_numpy() == ids).all()
+        assert (s["transceiver"].to_numpy() == meta.loc[ids, "transceiver"].astype(str).to_numpy()).all()
+        assert ((s["gap"] == "any").to_numpy() == (meta.loc[ids, "pred_gap_frac"] > 0).to_numpy()).all()
+        df = ev["meta"][["window_id", "mmsi", "vessel_cat", "nonoverlap"]].merge(s, on="window_id")
+        df["scene_group"] = "offshore"                       # no stage C in the lane build
+        rng = np.random.default_rng(0)
+        base = rng.uniform(100, 500, len(df))
+        for k in range(3):
+            df[f"fde_final_s{k}"], df[f"fde_switch_s{k}"] = base, base - (10 + k)
+        df["seen_mmsi"] = 0
+        df.loc[df.index[:3], "seen_mmsi"] = 1
+        rows = pd.DataFrame(PS.strata_table(df, [0, 1, 2], "lane"))
+        assert set(rows["stratum"]) == set(PS.STRATA) and (rows["set"] == "unseen").all()
+        for st, g in rows.groupby("stratum"):
+            assert g["n"].sum() == len(df) - 3, st
+        multi = rows[rows["vessels"] > 1]
+        assert len(multi) and np.allclose(multi["diff"], -11.0) and np.allclose(multi["se"], 0.577, atol=1e-3)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
 def test_paper_figure_text_is_american_english():
     """Text drawn in the paper figures (string literals, not dict keys or docstrings) uses American spelling."""
     import ast, re
